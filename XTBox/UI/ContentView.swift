@@ -298,7 +298,7 @@ struct ContentView: View {
     @State private var showShare = false
     @State private var shareURL: URL?
     @State private var noteExpanded = false
-    @State private var fwDrawerOpen = false
+    @State private var showFwPicker = false
 
     /// 开关表：文案与顺序逐条对齐镜像站 app.js 的 SW_DEFS
     private static let switchDefs: [SwitchItem] = [
@@ -554,9 +554,10 @@ struct ContentView: View {
         Card(title: "内置固件与刷写", badge: engine.otaState.rawValue) {
             VStack(alignment: .leading, spacing: 12) {
 
-                // 内置固件：抽屉，默认收起
+                // 内置固件：入口行。列表在独立面板里选，
+                // 展开/收起都不动下面的「已选固件」「刷写」。
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen.toggle() }
+                    showFwPicker = true
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("内置固件")
@@ -569,65 +570,16 @@ struct ContentView: View {
                             .padding(.vertical, 2)
                             .background(Capsule().stroke(Theme.line, lineWidth: 1))
                         Spacer(minLength: 4)
-                        Image(systemName: "chevron.down")
+                        Text("选择")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.accent2)
+                        Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Theme.dim)
-                            .rotationEffect(.degrees(fwDrawerOpen ? 0 : -90))
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-
-                if fwDrawerOpen {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if engine.bundledFirmware.isEmpty {
-                            Text("包内固件没读到，用下面的按钮从文件选 .bin。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.dim)
-                        } else {
-                            ForEach(fwSections, id: \.title) { sec in
-                                VStack(alignment: .leading, spacing: 0) {
-                                    HStack(spacing: 6) {
-                                        Text(sec.title)
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(Theme.accent2)
-                                        Text("\(sec.items.count)")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(Theme.dimSoft)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                                        Rectangle()
-                                            .fill(Theme.line)
-                                            .frame(height: 1)
-                                    }
-                                    .padding(.bottom, 2)
-
-                                    ForEach(sec.items) { fw in
-                                        Button {
-                                            noteExpanded = false
-                                            engine.selectBundled(id: fw.id)
-                                            withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
-                                        } label: {
-                                            firmwareRow(fw)
-                                        }
-                                        .buttonStyle(.plain)
-
-                                        if fw.id != sec.items.last?.id {
-                                            Divider().overlay(Theme.lineSoft)
-                                        }
-                                    }
-                                }
-                                .padding(.top, sec.title == fwSections.first?.title ? 0 : 6)
-                            }
-                            Text(fwFooter)
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.dimSoft)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
 
                 Divider().overlay(Theme.lineSoft)
 
@@ -719,6 +671,80 @@ struct ContentView: View {
                 }
             }
         }
+        .sheet(isPresented: $showFwPicker) { firmwarePickerSheet }
+    }
+
+    // MARK: 内置固件选择面板
+
+    /// 独立面板：12 个固件在这里选，选完自动关。
+    /// 这样卡片本身高度恒定，下面的刷写按钮永远不会被列表挤走。
+    private var firmwarePickerSheet: some View {
+        NavigationView {
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 12) {
+                    if engine.bundledFirmware.isEmpty {
+                        Text("包内固件没读到，回到上一页用「选择固件文件（.bin）」导入。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.dim)
+                    } else {
+                        Text(fwBadge)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.dim)
+                        ForEach(fwSections, id: \.title) { sec in
+                            VStack(alignment: .leading, spacing: 0) {
+                                HStack(spacing: 6) {
+                                    Text(sec.title)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(Theme.accent2)
+                                    Text("\(sec.items.count)")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(Theme.dimSoft)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                                    Rectangle()
+                                        .fill(Theme.line)
+                                        .frame(height: 1)
+                                }
+                                .padding(.bottom, 2)
+
+                                ForEach(sec.items) { fw in
+                                    Button {
+                                        noteExpanded = false
+                                        engine.selectBundled(id: fw.id)
+                                        showFwPicker = false
+                                    } label: {
+                                        firmwareRow(fw)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if fw.id != sec.items.last?.id {
+                                        Divider().overlay(Theme.lineSoft)
+                                    }
+                                }
+                            }
+                            .padding(.top, sec.title == fwSections.first?.title ? 0 : 6)
+                        }
+                        Text(fwFooter)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.dimSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 4)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle("内置固件")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { showFwPicker = false }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
     }
 
     // MARK: 内置固件分组
@@ -758,7 +784,7 @@ struct ContentView: View {
     private var fwBadge: String {
         guard !engine.bundledFirmware.isEmpty else { return "未载入" }
         let head = "\(engine.bundledFirmware.count) 个 · \(fwSections.count) 类"
-        return fwDrawerOpen ? head : head + " · 点开"
+        return head
     }
 
     /// 把长标签拆成「短名 + 一行要点」：
