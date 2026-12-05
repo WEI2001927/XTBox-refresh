@@ -764,8 +764,8 @@ struct ContentView: View {
         var r = fwShortLabel(fw.label)
         guard r.sub.isEmpty else { return r }
         if fw.id.contains("eap331") {
-            var bits = ["EAP331", "持久化"]
-            if fw.id.contains("nolog") { bits.append("不写日志") } else { bits.append("带调试日志") }
+            var bits = ["EAP331 实验位", "持久化"]
+            if fw.id.contains("nolog") { bits.append("不写调试日志") } else { bits.append("带调试日志通道") }
             if fw.id.hasSuffix("_nolog_persist") { bits.append("未带 gog 修正") }
             r.sub = bits.joined(separator: " · ")
         }
