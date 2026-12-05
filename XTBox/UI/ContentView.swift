@@ -371,7 +371,7 @@ struct ContentView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("XT盒子 iOS 1.0")
+                Text("小特盒子 2.0")
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(Theme.text)
                 Spacer()
