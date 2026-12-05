@@ -48,11 +48,15 @@ extension Color {
 struct Card<Content: View>: View {
     let title: String
     let badge: String?
+    /// true 时允许卡内内容（抽屉浮层）溢出到卡外，不裁剪
+    var allowsOverflow: Bool = false
     private let content: () -> Content
 
-    init(title: String, badge: String? = nil, @ViewBuilder content: @escaping () -> Content) {
+    init(title: String, badge: String? = nil, allowsOverflow: Bool = false,
+         @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.badge = badge
+        self.allowsOverflow = allowsOverflow
         self.content = content
     }
 
@@ -77,11 +81,13 @@ struct Card<Content: View>: View {
             content()
         }
         .padding(14)
-        .background(Theme.card)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
         .overlay(
             RoundedRectangle(cornerRadius: 12).stroke(Theme.line, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        // 负 inset = 放大裁剪区：圆角照旧由上面的 RoundedRectangle 背景负责，
+        // 但内容（展开的抽屉）可以溢出卡外盖住下面的东西。
+        .clipShape(RoundedRectangle(cornerRadius: 12).inset(by: allowsOverflow ? -1200 : 0))
     }
 }
 
@@ -592,7 +598,8 @@ struct ContentView: View {
     // MARK: 固件（内置固件 + 已选固件 + 刷写 合成一栏）
 
     private var firmwareSection: some View {
-        Card(title: "内置固件与刷写", badge: engine.otaState.rawValue) {
+        Card(title: "内置固件与刷写", badge: engine.otaState.rawValue,
+             allowsOverflow: fwDrawerOpen) {
             VStack(alignment: .leading, spacing: 12) {
 
                 // 内置固件：抽屉，默认收起
@@ -619,162 +626,190 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
 
-                if fwDrawerOpen {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if engine.bundledFirmware.isEmpty {
-                            Text("包内固件没读到，用下面的按钮从文件选 .bin。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.dim)
-                        } else {
-                            // 固定高度的滚动窗口：展开只在这个框里滚，
-                            // 下面的「已选固件」「刷写」位置一动不动。
-                            ScrollView(.vertical, showsIndicators: true) {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    ForEach(fwSections, id: \.title) { sec in
-                                        VStack(alignment: .leading, spacing: 0) {
-                                            HStack(spacing: 6) {
-                                                Text(sec.title)
-                                                    .font(.system(size: 11, weight: .semibold))
-                                                    .foregroundStyle(Theme.accent2)
-                                                Text("\(sec.items.count)")
-                                                    .font(.system(size: 9, weight: .semibold))
-                                                    .foregroundStyle(Theme.dimSoft)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1)
-                                                    .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                                                Rectangle()
-                                                    .fill(Theme.line)
-                                                    .frame(height: 1)
-                                            }
-                                            .padding(.bottom, 2)
+                fwBelowBlock
+            }
+        }
+        // 抽屉展开时列表会盖到卡外，给页面补一段滚动余量，小屏也能翻到最后一条
+        .padding(.bottom, fwDrawerOpen ? 520 : 0)
+    }
 
-                                            ForEach(sec.items) { fw in
-                                                Button {
-                                                    noteExpanded = false
-                                                    engine.selectBundled(id: fw.id)
-                                                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
-                                                } label: {
-                                                    firmwareRow(fw)
-                                                }
-                                                .buttonStyle(.plain)
+    /// 抽屉展开时：浮层压在「已选固件 / 刷写」上面，不改动页面布局
+    private var fwBelowBlock: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider().overlay(Theme.lineSoft)
 
-                                                if fw.id != sec.items.last?.id {
-                                                    Divider().overlay(Theme.lineSoft)
-                                                }
-                                            }
-                                        }
-                                        .padding(.top, sec.title == fwSections.first?.title ? 0 : 6)
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                            }
-                            .frame(height: 288)
-                            .background(Theme.card2.opacity(0.55))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                            Text(fwFooter)
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.dimSoft)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+            // 已选固件
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("已选固件")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textBody)
+                    if let g = engine.selectedFirmware?.group {
+                        Text(g)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Theme.dimSoft)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().stroke(Theme.line, lineWidth: 1))
                     }
-                    .transition(.opacity)
+                    Spacer(minLength: 0)
                 }
 
-                Divider().overlay(Theme.lineSoft)
-
-                // 已选固件
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text("已选固件")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.textBody)
-                        if let g = engine.selectedFirmware?.group {
-                            Text(g)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(Theme.dimSoft)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                        }
-                        Spacer(minLength: 0)
-                    }
-
-                    if let fw = engine.selectedFirmware {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(fw.label)
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(Theme.text)
-                            Text("\(fw.size) 字节 · CRC \(fw.crcHex) · md5t \(fw.md5t)")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(Theme.dim)
-                            if !fw.version.isEmpty, fw.version != "—" {
-                                Text("固件头版本 \(fw.version)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(Theme.dimSoft)
-                            }
-                        }
-                        if !fw.note.isEmpty {
-                            Text(fw.note)
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.textBody)
-                                .lineLimit(noteExpanded ? nil : 3)
-                            Button(noteExpanded ? "收起说明" : "展开完整说明") {
-                                noteExpanded.toggle()
-                            }
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Theme.accent2)
-                        }
-                    } else {
-                        Text("还没选固件 —— 点上面「内置固件」任意一行，或从文件导入。")
-                            .font(.system(size: 13))
+                if let fw = engine.selectedFirmware {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(fw.label)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                        Text("\(fw.size) 字节 · CRC \(fw.crcHex) · md5t \(fw.md5t)")
+                            .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(Theme.dim)
+                        if !fw.version.isEmpty, fw.version != "—" {
+                            Text("固件头版本 \(fw.version)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Theme.dimSoft)
+                        }
                     }
-
-                    Button("选择固件文件（.bin）") { showPicker = true }
-                        .buttonStyle(SecondaryButtonStyle())
+                    if !fw.note.isEmpty {
+                        Text(fw.note)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textBody)
+                            .lineLimit(noteExpanded ? nil : 3)
+                        Button(noteExpanded ? "收起说明" : "展开完整说明") {
+                            noteExpanded.toggle()
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.accent2)
+                    }
+                } else {
+                    Text("还没选固件 —— 点上面「内置固件」任意一行，或从文件导入。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.dim)
                 }
 
-                Divider().overlay(Theme.lineSoft)
-
-                // 刷写
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
-                        .font(.system(size: 12))
-                        .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
-
-                    if engine.otaState == .flashing || engine.otaState == .verifying {
-                        ProgressView(value: engine.otaProgress)
-                            .tint(Theme.accent)
-                    }
-
-                    Button {
-                        Task { await engine.flash() }
-                    } label: {
-                        Text(engine.otaState == .flashing ? "正在刷写固件 —— 开关已锁定" : "开始刷写")
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .disabled(ble.state != .ready || engine.selectedFirmware == nil
-                              || engine.otaState == .flashing)
-
-                    Button("解除写通道锁定") {
-                        Task { await engine.unlockWriteChannel() }
-                    }
+                Button("选择固件文件（.bin）") { showPicker = true }
                     .buttonStyle(SecondaryButtonStyle())
+            }
 
-                    Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
-                        .font(.system(size: 11))
+            Divider().overlay(Theme.lineSoft)
+
+            // 刷写
+            VStack(alignment: .leading, spacing: 10) {
+                Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
+                    .font(.system(size: 12))
+                    .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
+
+                if engine.otaState == .flashing || engine.otaState == .verifying {
+                    ProgressView(value: engine.otaProgress)
+                        .tint(Theme.accent)
+                }
+
+                Button {
+                    Task { await engine.flash() }
+                } label: {
+                    Text(engine.otaState == .flashing ? "正在刷写固件 —— 开关已锁定" : "开始刷写")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(ble.state != .ready || engine.selectedFirmware == nil
+                          || engine.otaState == .flashing)
+
+                Button("解除写通道锁定") {
+                    Task { await engine.unlockWriteChannel() }
+                }
+                .buttonStyle(SecondaryButtonStyle())
+
+                Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.dimSoft)
+                Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.warn)
+            }
+        }
+        .overlay(alignment: .top) {
+            if fwDrawerOpen { fwDrawerPanel }
+        }
+    }
+
+    /// 展开后铺在卡上的固件抽屉：12 条全列出来（不裁高度、不内部滚动），
+    /// 只是浮在上面，下面的「已选固件 / 刷写」位置一动不动。
+    private var fwDrawerPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("内置固件")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.dimSoft)
+                Text(fwBadge)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.dimSoft)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                Spacer(minLength: 0)
+                Button("收起") {
+                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.accent2)
+                .buttonStyle(.plain)
+            }
+            .padding(.bottom, 2)
+
+            if engine.bundledFirmware.isEmpty {
+                Text("包内固件没读到，用下面的按钮从文件选 .bin。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.dim)
+                    .padding(.vertical, 6)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(fwSections, id: \.title) { sec in
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 6) {
+                                Text(sec.title)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.accent2)
+                                Text("\(sec.items.count)")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(Theme.dimSoft)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                                Rectangle().fill(Theme.line).frame(height: 1)
+                            }
+                            .padding(.bottom, 2)
+
+                            ForEach(sec.items) { fw in
+                                Button {
+                                    noteExpanded = false
+                                    engine.selectBundled(id: fw.id)
+                                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
+                                } label: {
+                                    firmwareRow(fw)
+                                }
+                                .buttonStyle(.plain)
+
+                                if fw.id != sec.items.last?.id {
+                                    Divider().overlay(Theme.lineSoft)
+                                }
+                            }
+                        }
+                        .padding(.top, sec.title == fwSections.first?.title ? 0 : 8)
+                    }
+
+                    Text(fwFooter)
+                        .font(.system(size: 10.5))
                         .foregroundStyle(Theme.dimSoft)
-                    Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 8)
                 }
             }
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.lineSoft, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.6), radius: 18, x: 0, y: 10)
+        .transition(.opacity)
     }
 
     // MARK: 内置固件分组
