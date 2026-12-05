@@ -49,12 +49,6 @@ final class XTBoxEngine: ObservableObject {
         }
     }
 
-    static let knownFirmwareTable: [(label: String, version: String, note: String)] = [
-        ("官方原版 1.1.49", "MCU_V1.1.49_261105", "官方原版固件，完全未改动，可随时刷回"),
-        ("稳定版 1.1.49（3 / Y）", "MCU_V1.1.49_261105", "打灯变道 + 红绿灯自动停车，已实车验证"),
-        ("Model YL 专用 1.1.49", "MCU_V1.1.49_261105", "仅 YL，未实车验收")
-    ]
-
     // MARK: 对外状态
 
     var ble: XTBoxBLE? { didSet { bind() } }
