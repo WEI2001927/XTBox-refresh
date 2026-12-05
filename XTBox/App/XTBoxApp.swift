@@ -1,6 +1,6 @@
 //
 //  XTBoxApp.swift
-//  XT盒子
+//  小特盒子2.0
 //
 
 import SwiftUI

@@ -1,6 +1,6 @@
 //
 //  XTBoxBLE.swift
-//  XT盒子
+//  小特盒子2.0
 //
 //  Web Bluetooth 那一层的原生对应物：设备过滤、GATT 发现、订阅、串行写队列、请求-应答
 //
@@ -455,7 +455,7 @@ extension XTBoxBLE: CBCentralManagerDelegate {
         guard lower.hasPrefix("xiaotebox") || lower.contains("xiaote") || svcHit else {
             if state == .scanning {
                 skipLogged += 1
-                if skipLogged <= 12 { log("跳过 \(shown)（RSSI \(RSSI)），不是 XT 盒子") }
+                if skipLogged <= 12 { log("跳过 \(shown)（RSSI \(RSSI)），不是小特盒子") }
             }
             return
         }

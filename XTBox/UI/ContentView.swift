@@ -1,6 +1,6 @@
 //
 //  ContentView.swift
-//  XT盒子
+//  小特盒子2.0
 //
 //  UI：连接 / 功能开关 / 设备调试日志 / 0x370 EPAS 侦察 / 选择固件 / 刷写
 //  配色与文案对齐官方静态站的 style.css 与 index.html
@@ -235,15 +235,18 @@ struct PrimaryButtonStyle: ButtonStyle {
 }
 
 struct SecondaryButtonStyle: ButtonStyle {
+    /// 禁用时只留淡字淡框，别让人以为还能点
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(Theme.textBody)
+            .foregroundStyle(isEnabled ? Theme.textBody : Theme.dim)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
             .background(
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(Theme.card2.opacity(configuration.isPressed ? 0.7 : 1))
+                    .fill(Theme.card2.opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10).stroke(Theme.line, lineWidth: 1)
@@ -416,9 +419,6 @@ struct ContentView: View {
                     StatusPill(text: ble.state.text, kind: stateKind)
                 }
             }
-            Text("本地直连 · 无后端 · 数据不出口")
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.dim)
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
@@ -434,22 +434,58 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 连接
+    // MARK: 连接（对齐镜像站「1 · 连接盒子」）
+
+    /// 连接提示：镜像站那条 hint 的 iOS 版，按状态换话
+    private var linkHint: String {
+        switch ble.state {
+        case .scanning:
+            return "正在搜附近的小特盒子…名字以 XiaoteBox 开头，选一个连上。"
+        case .connecting, .discovering:
+            return "正在连接，别走开，也别切后台。"
+        case .ready:
+            return "已连上。开关改动即时写进盒子；「刷新状态」重新读一遍。要换设备先「断开」再连。"
+        case .bluetoothOff:
+            return "蓝牙没开。去 设置 → 蓝牙 打开，再点「选择盒子并连接」。"
+        case .unauthorized:
+            return "蓝牙权限被拒。去 设置 → 小特盒子2.0 → 蓝牙 打开。"
+        case .unsupported:
+            return "这台手机不支持蓝牙低功耗（BLE），换一台再试。"
+        case .failed(let m):
+            return "\(m)。点「选择盒子并连接」重试。"
+        case .idle:
+            return "点下面的按钮，扫一遍附近的小特盒子，选名字以 XiaoteBox 开头的设备。"
+        }
+    }
+
+    private var linkHintWarn: Bool {
+        switch ble.state {
+        case .bluetoothOff, .unauthorized, .unsupported, .failed:
+            return true
+        default:
+            return false
+        }
+    }
 
     private var linkSection: some View {
         VStack(spacing: 12) {
             Card(title: "连接盒子", badge: ble.state.text) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(ble.deviceName.isEmpty ? "未连接" : ble.deviceName)
-                        .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(Theme.textBody)
+                    Text(linkHint)
+                        .font(.system(size: 12))
+                        .foregroundStyle(linkHintWarn ? Theme.note : Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 8) {
-                        Text("MCU 版本").font(.system(size: 12)).foregroundStyle(Theme.dim)
-                        Spacer()
-                        Text(ble.firmwareVersion.isEmpty ? "—" : ble.firmwareVersion)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Theme.textBody)
+                    if ble.state == .ready {
+                        HStack(spacing: 8) {
+                            Text(ble.deviceName.isEmpty ? "—" : ble.deviceName)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(Theme.textBody)
+                            Spacer()
+                            Text("MCU \(ble.firmwareVersion.isEmpty ? "—" : ble.firmwareVersion)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(Theme.dim)
+                        }
                     }
 
                     Button {
@@ -459,13 +495,20 @@ struct ContentView: View {
                             if ble.state == .scanning || ble.state == .connecting || ble.state == .discovering {
                                 ProgressView().tint(.white)
                             }
-                            Text(ble.state == .ready ? "重新连接" : "选择盒子并连接")
+                            Text("选择盒子并连接")
                         }
                     }
                     .buttonStyle(PrimaryButtonStyle())
 
-                    Button("断开连接") { ble.disconnect() }
-                        .buttonStyle(SecondaryButtonStyle())
+                    HStack(spacing: 8) {
+                        Button("断开") { ble.disconnect() }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .disabled(ble.state != .ready)
+
+                        Button("刷新状态") { Task { await engine.readState() } }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .disabled(ble.state != .ready || engine.isReading)
+                    }
                 }
             }
 

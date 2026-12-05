@@ -1,6 +1,6 @@
 //
 //  XTFirmwareCatalog.swift
-//  XT盒子
+//  小特盒子2.0
 //
 //  内置固件目录：12 个 .bin 随 App 一起打包（Resources/Firmware/，folder reference 复制进 bundle）。
 //  元数据与 XT盒子刷写台工作台 web/fw/manifest.json 的 saved[] 逐项一致，

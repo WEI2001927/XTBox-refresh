@@ -1,6 +1,6 @@
 //
 //  DocumentPicker.swift
-//  XT盒子
+//  小特盒子2.0
 //
 //  选固件：UI 回退到「导入模式」的 UIDocumentPickerViewController。
 //
