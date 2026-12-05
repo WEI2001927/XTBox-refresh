@@ -27,6 +27,9 @@ final class XTBoxEngine: ObservableObject {
 
     // MARK: 固件
 
+    /// 默认预选固件：稳定版·表盘兼容（保留官方版本号 1.1.49、支持官方表盘、已实车验证）
+    static let defaultFirmwareID = "mcu_1.1.49_dialcompat"
+
     struct Firmware: Identifiable, Equatable {
         let id: String
         let label: String
@@ -470,6 +473,15 @@ final class XTBoxEngine: ObservableObject {
             var totalBytes = 0
             for fw in out { totalBytes += fw.size }
             ble?.log("内置固件已载入 \(out.count) 个（\(totalBytes) 字节）· 校验通过 \(verified)/\(out.count)")
+        }
+
+        // 预选一个稳的：稳定版·表盘兼容（保留官方版本号 1.1.49，已实车验证）。
+        // 用户没手动选过时才会这样，避免覆盖他自己的选择。
+        if selectedFirmware == nil,
+           let def = out.first(where: { $0.id == Self.defaultFirmwareID }) {
+            selectedFirmware = def
+            ble?.log("默认已选：\(def.group) · \(def.label)")
+            ble?.log("  \(def.size) 字节 · CRC \(def.crcHex) · md5t \(def.md5t)（可在固件页换）")
         }
     }
 

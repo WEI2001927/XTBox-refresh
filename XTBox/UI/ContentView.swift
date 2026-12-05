@@ -8,6 +8,7 @@
 
 import SwiftUI
 import Foundation
+import UniformTypeIdentifiers
 
 // MARK: - 主题
 
@@ -211,15 +212,24 @@ struct StatusPill: View {
 }
 
 struct PrimaryButtonStyle: ButtonStyle {
+    /// 禁用时整体变灰（未连盒子 / 未勾风险 / 预检没过都走这条）
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(isEnabled ? Color.white : Theme.dim)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
             .background(
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(Theme.accent.opacity(configuration.isPressed ? 0.75 : 1))
+                    .fill(isEnabled
+                          ? Theme.accent.opacity(configuration.isPressed ? 0.75 : 1)
+                          : Theme.card2)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(isEnabled ? Color.clear : Theme.line, lineWidth: 1)
             )
     }
 }
@@ -369,10 +379,22 @@ struct ContentView: View {
             engine.ble = ble
             engine.loadBundledFirmware()
         }
-        .sheet(isPresented: $showPicker) {
-            DocumentPicker { urls in
-                guard let url = urls.first else { return }
+        // 用 SwiftUI 的 fileImporter 取代自己包 UIDocumentPickerViewController：
+        // 系统的 in-place 打开（asCopy:false）在部分文件提供方 / iCloud 未下载的文件上
+        // 会「点得动但不回 App、也不报错」，fileImporter 会自己收起、并把错误交回来。
+        .fileImporter(isPresented: $showPicker,
+                      allowedContentTypes: [.item, .data],
+                      allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else {
+                    ble.log("已取消选择固件文件")
+                    return
+                }
                 load(url)
+            case .failure(let err):
+                ble.log("⚠️ 选择文件失败：\(err.localizedDescription)")
+                ble.log("   若「文件」里点 .bin 没反应，先把它移到「我的 iPhone」或本机下载后再选。")
             }
         }
         .sheet(isPresented: $showShare) {
@@ -717,14 +739,22 @@ struct ContentView: View {
     /// 选择器固定在卡顶，下面的预检 / 说明 / 刷写在卡内小窗里滚 —— 整页仍然不滚，
     /// 但字不会被页面底边裁掉，小屏也能看全。
     private var fwScrollArea: some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            fwLowerBlock
-                .padding(.bottom, 4)
+        ZStack(alignment: .top) {
+            ScrollView(.vertical, showsIndicators: true) {
+                fwLowerBlock
+                    .padding(.bottom, 4)
+            }
+            .frame(maxHeight: .infinity)
+
+            // 抽屉和滚动区同格：整块换成固件列表，位置不动、必定能点，
+            // 也不会有「浮层超出可视区被裁掉」的问题。
+            if fwDrawerOpen {
+                fwDrawerPanel
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .zIndex(1)
+            }
         }
         .frame(maxHeight: .infinity)
-        .overlay(alignment: .top) {
-            if fwDrawerOpen { fwDrawerPanel }
-        }
     }
 
     /// 对齐镜像站的 `<select>`：一行显示当前固件 + 预检结论，点开是抽屉
@@ -830,7 +860,10 @@ struct ContentView: View {
                 }
             }
 
-            Button("选择固件文件（.bin）") { showPicker = true }
+            Button("选择固件文件（.bin）") {
+                fwDrawerOpen = false
+                showPicker = true
+            }
                 .buttonStyle(SecondaryButtonStyle())
 
             Divider().overlay(Theme.lineSoft)
@@ -887,6 +920,13 @@ struct ContentView: View {
             .disabled(ble.state != .ready || sel == nil || !pfOk || !flashAgree
                       || engine.otaState == .flashing || engine.otaState == .verifying)
 
+            if let why = fwBlockReason {
+                Text(why)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.dimSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Button("解除写通道锁定") {
                 Task { await engine.unlockWriteChannel() }
             }
@@ -899,6 +939,16 @@ struct ContentView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.warn)
         }
+    }
+
+    /// 「开始刷写」为什么是灰的，直接写出来，不用猜
+    private var fwBlockReason: String? {
+        if engine.otaState == .flashing || engine.otaState == .verifying { return "正在刷写，等它跑完。" }
+        if ble.state != .ready { return "先连上盒子，「开始刷写」才会亮。" }
+        guard let fw = engine.selectedFirmware else { return "还没选固件 —— 点上面那行挑一个。" }
+        if !preflight(fw).ok { return "预检没过（\(preflight(fw).verdict)），换个固件再刷。" }
+        if !flashAgree { return "勾上「我知道刷写有风险」之后才能点。" }
+        return nil
     }
 
     private func fwStepRow(_ title: String, value: Binding<Int>,
@@ -1008,7 +1058,8 @@ struct ContentView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                 }
-                .frame(height: 288)
+                .frame(minHeight: 160)
+                .frame(maxHeight: .infinity)
                 .background(Theme.bg.opacity(0.55))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -1022,6 +1073,7 @@ struct ContentView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
+        .contentShape(Rectangle())
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.lineSoft, lineWidth: 1))
         .shadow(color: Color.black.opacity(0.6), radius: 18, x: 0, y: 10)
         .transition(.opacity)
@@ -1229,8 +1281,31 @@ struct ContentView: View {
     private func load(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else { return }
-        engine.selectedFirmware = XTBoxEngine.firmware(fromFile: url, data: data)
+        var bytes = try? Data(contentsOf: url)
+        if bytes == nil {
+            // 就地打开失败时，把文件复制到临时目录再读一次（绕过 some provider 的读取限制）
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent(url.lastPathComponent)
+            try? FileManager.default.removeItem(at: tmp)
+            if (try? FileManager.default.copyItem(at: url, to: tmp)) != nil {
+                bytes = try? Data(contentsOf: tmp)
+            }
+        }
+        guard let data = bytes else {
+            ble.log("⚠️ 读不到这个文件：\(url.lastPathComponent)")
+            ble.log("   如果它在 iCloud 里，先在「文件」App 里下载到本机再选一次。")
+            return
+        }
+        guard !data.isEmpty else {
+            ble.log("⚠️ 文件是空的：\(url.lastPathComponent)")
+            return
+        }
+        let fw = XTBoxEngine.firmware(fromFile: url, data: data)
+        engine.selectedFirmware = fw
+        noteExpanded = false
+        fwDrawerOpen = false
+        ble.log("已选择本地固件：\(url.lastPathComponent) · \(fw.size) 字节")
+        ble.log("  CRC \(fw.crcHex) · md5t \(fw.md5t)")
     }
 
     private func exportLog() {

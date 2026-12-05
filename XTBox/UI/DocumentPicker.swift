@@ -2,7 +2,9 @@
 //  DocumentPicker.swift
 //  XT盒子
 //
-//  选固件：注册过的自定义类型 cn.niumark.xtbox.firmware（.bin），退回 public.data
+//  选固件：注册过的自定义类型 cn.niumark.xtbox.firmware（.bin），再退回 public.data / public.item。
+//  用 asCopy: true —— 让系统把文件复制进 App 沙盒，iCloud 里没下载完、或第三方文件提供方
+//  不支持就地打开时也不会选不动（原来 asCopy: false 遇到这两种情况表现在「点不动 / 变灰」）。
 //
 
 import SwiftUI
@@ -22,12 +24,13 @@ struct DocumentPicker: UIViewControllerRepresentable {
         if let t = UTType("cn.niumark.xtbox.firmware") { types.append(t) }
         if let t = UTType(filenameExtension: "bin") { types.append(t) }
         types.append(.data)
+        types.append(.item)          // 最后兜底：任何文件都能选，不再出现灰掉的 .bin
         return types
     }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let vc = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes,
-                                                asCopy: false)
+                                                asCopy: true)
         vc.allowsMultipleSelection = false
         vc.delegate = context.coordinator
         return vc
