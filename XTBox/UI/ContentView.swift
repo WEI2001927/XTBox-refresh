@@ -459,7 +459,7 @@ struct ContentView: View {
                             .foregroundStyle(Theme.dim)
                     }
 
-                    Button("从文件选择（.bin）") { showPicker = true }
+                    Button("选择固件文件（.bin）") { showPicker = true }
                         .buttonStyle(SecondaryButtonStyle())
                 }
             }

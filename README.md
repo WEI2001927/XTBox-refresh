@@ -6,6 +6,9 @@
 
 - 目标：在自己 Mac 上 `xcodebuild` 出功能等价的 App，自己签名装到 iPhone。
 - 已核对：`tools/parity_check.py` 对原 App 二进制逐条比对 **54 / 54 全部命中**。
+- **内置 12 个固件**（653,224 B，`XTBox/Resources/Firmware/`）：装上一打开就能在「固件」页
+  直接点选刷写，不用再往手机里传 `.bin`。每个固件都过了长度 / CRC32 / md5t 三重校验，
+  App 启动时会再核一遍：`python3 tools/check_bundled_firmware.py`。
 
 ---
 
