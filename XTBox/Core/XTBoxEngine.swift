@@ -56,7 +56,7 @@ final class XTBoxEngine: ObservableObject {
 
     // MARK: 对外状态
 
-    @Published var ble: XTBoxBLE? { didSet { bind() } }
+    var ble: XTBoxBLE? { didSet { bind() } }
 
     @Published private(set) var support: Support = .unknown
     @Published private(set) var isR3b = false
@@ -144,19 +144,19 @@ final class XTBoxEngine: ObservableObject {
             return false
         }
         var pages: [XTSwitch.Page?] = []
-        for p in 0..<XTO.swPagesMax {
+        pageLoop: for p in 0..<XTO.swPagesMax {
             do {
                 let payload = try await ble.request(frame: XTSwitch.buildQuery(page: [UInt8(p)]),
                                                    expect: [(0x82, 0x02)])
                 switch XTSwitch.decodePage(payload) {
                 case let .success(pg):
                     pages.append(pg)
-                    if pages.count >= pg.pages { break }
+                    if pages.count >= pg.pages { break pageLoop }
                 case .failure:
                     break
                 }
             } catch {
-                break
+                break pageLoop
             }
         }
         guard let img = XTSwitch.image(from: pages), let st = XTSwitch.decodeStatus(img) else { return false }
@@ -169,7 +169,7 @@ final class XTBoxEngine: ObservableObject {
         guard let ble else { return false }
         var pages: [XTSwitch.Page?] = []
         let total = covertFirst ? 4 : XTO.swPages
-        for p in 0..<total {
+        legacyLoop: for p in 0..<total {
             let frame = covertFirst
                 ? XTSwitch.buildCovertQuery(apTime: [1], apNumber: [1], driversSeat: [0], page: [UInt8(p)])
                 : XTSwitch.buildQuery(page: [UInt8(p)])
@@ -177,7 +177,7 @@ final class XTBoxEngine: ObservableObject {
                 let payload = try await ble.request(frame: frame, expect: [(0x90, 0x00), (0x82, 0x02)])
                 if case let .success(pg) = XTSwitch.decodePage(payload) { pages.append(pg) }
             } catch {
-                break
+                break legacyLoop
             }
         }
         guard let img = XTSwitch.image(from: pages), let st = XTSwitch.decodeStatus(img) else {
