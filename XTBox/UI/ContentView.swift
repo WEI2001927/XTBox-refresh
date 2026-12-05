@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import Foundation
 
 // MARK: - 主题
 
@@ -44,8 +45,14 @@ extension Color {
 
 struct Card<Content: View>: View {
     let title: String
-    var badge: String? = nil
-    @ViewBuilder var content: () -> Content
+    let badge: String?
+    private let content: () -> Content
+
+    init(title: String, badge: String? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.badge = badge
+        self.content = content
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -162,7 +169,11 @@ struct SecondaryButtonStyle: ButtonStyle {
 }
 
 struct NavigationContainer<Content: View>: View {
-    @ViewBuilder var content: () -> Content
+    private let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
 
     var body: some View {
         ScrollView {
@@ -176,6 +187,14 @@ struct NavigationContainer<Content: View>: View {
         }
         .background(Theme.bg)
     }
+}
+
+// MARK: - 开关条目
+
+struct SwitchItem: Identifiable {
+    let id: String
+    let title: String
+    let desc: String
 }
 
 // MARK: - 主界面
@@ -214,13 +233,14 @@ struct ContentView: View {
     @State private var showShare = false
     @State private var shareURL: URL?
 
-    private let switches: [(id: String, title: String, desc: String)] = [
-        ("AP_293",    "0x293 · 转向灯拨杆拨到底，自动完成变道", "打灯变道注入链闸门"),
-        ("TLSSC_3FD", "红绿灯自动启停", "0x3FD · AP 激活期间识别红绿灯，自动启停"),
-        ("DND",       "辅助 AP 提醒", "自动处理 AP 开启时的提醒（需 V-R3b+ 固件）"),
-        ("EAP",       "绕过 / 召唤解锁", "解锁 EAP 默认关闭，开启后掉电持久化"),
-        ("GOG_GATE",  "0x238 · 进封闭高速自动暂停", "模式位，关闭全部时保留"),
-        ("GOG",       "红灯停稳后绿灯自动起步（反向位）", "以上两项是红绿灯启停的子功能，需要 V-R4 固件；母开关关闭时它们不生效。")
+    private let switches: [SwitchItem] = [
+        SwitchItem(id: "AP_293",    title: "0x293 · 转向灯拨杆拨到底，自动完成变道", desc: "打灯变道注入链闸门"),
+        SwitchItem(id: "TLSSC_3FD", title: "红绿灯自动启停", desc: "0x3FD · AP 激活期间识别红绿灯，自动启停"),
+        SwitchItem(id: "DND",       title: "辅助 AP 提醒", desc: "自动处理 AP 开启时的提醒（需 V-R3b+ 固件）"),
+        SwitchItem(id: "EAP",       title: "绕过 / 召唤解锁", desc: "解锁 EAP 默认关闭，开启后掉电持久化"),
+        SwitchItem(id: "GOG_GATE",  title: "0x238 · 进封闭高速自动暂停", desc: "模式位，关闭全部时保留"),
+        SwitchItem(id: "GOG",       title: "红灯停稳后绿灯自动起步（反向位）",
+                   desc: "以上两项是红绿灯启停的子功能，需要 V-R4 固件；母开关关闭时它们不生效。")
     ]
 
     var body: some View {
@@ -457,8 +477,8 @@ struct ContentView: View {
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(Theme.dim)
                     } else {
-                        ForEach(Array(ble.logLines.suffix(200).enumerated()), id: \.offset) { _, line in
-                            Text(line)
+                        ForEach(Array(ble.logLines.suffix(200).indices), id: \.self) { i in
+                            Text(ble.logLines[i])
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(Theme.textBody)
                                 .frame(maxWidth: .infinity, alignment: .leading)
