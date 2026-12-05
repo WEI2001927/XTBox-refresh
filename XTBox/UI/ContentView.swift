@@ -305,7 +305,7 @@ struct ContentView: View {
         SwitchItem(id: "AP_293",    label: "0x293 全程 AP", desc: "自动变道 / AP 注入"),
         SwitchItem(id: "TLSSC_3FD", label: "0x3FD 红绿灯启停", desc: "交通灯识别启停"),
         SwitchItem(id: "GOG",       label: "🚦 绿灯续行",
-                   desc: "红灯停稳后绿灯亮自动起步（需 gog 补丁固件；还须开下面的闸门使能）",
+                   desc: "红灯停稳后绿灯亮自动起步（须固件支持；还须开下面的闸门使能）",
                    inverted: true, needs: "GOG_GATE", specialFw: true),
         SwitchItem(id: "GOG_GATE",  label: "↳ 绿灯续行使能",
                    desc: "固件闸门位，绿灯催起步的前置条件；不开则绿灯永不催"),
