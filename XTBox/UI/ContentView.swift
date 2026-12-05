@@ -696,18 +696,34 @@ struct ContentView: View {
             Text(v)
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(ok == nil ? Theme.textBody : (ok! ? Theme.ok : Theme.err))
+                .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
         }
     }
 
     private var firmwareSection: some View {
         Card(title: "选择固件与刷写", badge: engine.otaState.rawValue,
-             allowsOverflow: fwDrawerOpen) {
-            VStack(alignment: .leading, spacing: 12) {
+             allowsOverflow: fwDrawerOpen, fillsHeight: true) {
+            VStack(alignment: .leading, spacing: 10) {
                 fwSelectRow
-                fwLowerBlock
+                fwScrollArea
             }
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    /// 选择器固定在卡顶，下面的预检 / 说明 / 刷写在卡内小窗里滚 —— 整页仍然不滚，
+    /// 但字不会被页面底边裁掉，小屏也能看全。
+    private var fwScrollArea: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            fwLowerBlock
+                .padding(.bottom, 4)
+        }
+        .frame(maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if fwDrawerOpen { fwDrawerPanel }
         }
     }
 
@@ -726,14 +742,15 @@ struct ContentView: View {
                     Text(sel.map { fwRowText($0).title } ?? "未选择固件")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(sel == nil ? Theme.dim : Theme.text)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
                     Text(sel == nil
                          ? "包里有 \(engine.bundledFirmware.count) 个，点开挑一个"
                          : "\(fwGroupTitle(sel!)) · \(sel!.size) 字节 · 点一下换一个")
                         .font(.system(size: 10))
                         .foregroundStyle(Theme.dimSoft)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
                 if sel != nil {
@@ -742,6 +759,8 @@ struct ContentView: View {
                         .foregroundStyle(pf.ok ? Theme.ok : Theme.err)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .background(Capsule().fill(pf.ok ? Theme.okBg : Theme.errBg))
                 }
                 Image(systemName: "chevron.down")
@@ -772,8 +791,8 @@ struct ContentView: View {
                                     : (pf.ok ? "六项全部对上，可以刷" : "有一项不对 —— 先别刷"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(sel == nil ? Theme.dimSoft : (pf.ok ? Theme.dimSoft : Theme.err))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.9)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
 
@@ -817,9 +836,6 @@ struct ContentView: View {
             Divider().overlay(Theme.lineSoft)
 
             fwFlashBlock
-        }
-        .overlay(alignment: .top) {
-            if fwDrawerOpen { fwDrawerPanel }
         }
     }
 
