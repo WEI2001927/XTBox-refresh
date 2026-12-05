@@ -259,7 +259,7 @@ struct SwitchItem: Identifiable {
     let desc: String
     var inverted = false       // 反向位：位清 0 才是"开"
     var needs: String? = nil   // 依赖位：没开会给出"不会生效"提示
-    var needsFw: String? = nil // 需要哪版固件才解锁；nil＝所有固件都能用
+    var specialFw = false     // 需要改造固件才解锁（V3 / EAP 实验版等都算，不在这里点名）
 }
 
 // MARK: - 主界面
@@ -306,17 +306,16 @@ struct ContentView: View {
         SwitchItem(id: "TLSSC_3FD", label: "0x3FD 红绿灯启停", desc: "交通灯识别启停"),
         SwitchItem(id: "GOG",       label: "🚦 绿灯续行",
                    desc: "红灯停稳后绿灯亮自动起步（需 gog 补丁固件；还须开下面的闸门使能）",
-                   inverted: true, needs: "GOG_GATE",
-                   needsFw: "需 gog 补丁固件（EAP 实验版 / 带 gog 的固件）解锁"),
+                   inverted: true, needs: "GOG_GATE", specialFw: true),
         SwitchItem(id: "GOG_GATE",  label: "↳ 绿灯续行使能",
                    desc: "固件闸门位，绿灯催起步的前置条件；不开则绿灯永不催"),
         SwitchItem(id: "DND",       label: "0x3C2 免打扰", desc: "方向盘滚轮抑制"),
         SwitchItem(id: "EAP",       label: "EAP 界面层级注入",
                    desc: "EAP 实验版总闸：0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。开启后自动带自动泊车",
-                   needsFw: "需刷 EAP 实验版固件（文件名含 _eap）解锁"),
+                   specialFw: true),
         SwitchItem(id: "SUMMON",    label: "召唤解锁",
                    desc: "仅 EAP 实验版固件有效：0x3FD mux1 清 b19（需同时开 EAP）",
-                   needsFw: "需刷 EAP 实验版固件（文件名含 _eap）解锁")
+                   specialFw: true)
     ]
 
     /// 开关一律全部显示；能不能拨由「当前所选固件是否解锁」决定。
@@ -325,10 +324,10 @@ struct ContentView: View {
     private var visibleSwitches: [SwitchItem] { Self.switchDefs }
 
     /// 镜像站 visibleSwDefs 的判定口径，改用来算"解锁没解锁"：
-    ///   EAP / SUMMON 需要固件 id 里出现 _eap（_eap331 / _eap_nolog 也算）
-    ///   GOG 需要 EAP 版、泊车版，或 id 里带 gog
+    ///   EAP / SUMMON：固件 id 含 _eap（V3 家族的 _eap331_* 也算，所以 V3 同样解锁）
+    ///   GOG：含 _eap / _autopark / gog 之一
     private func fwUnlocked(_ sw: SwitchItem) -> Bool {
-        guard sw.needsFw != nil else { return true }
+        guard sw.specialFw else { return true }
         let fwId = engine.selectedFirmware?.id ?? ""
         let isEap = fwId.contains("_eap")
         switch sw.id {
@@ -463,7 +462,7 @@ struct ContentView: View {
                 }
 
                 if visibleSwitches.contains(where: { !fwUnlocked($0) }) {
-                    Text("带 🔒 的行要刷对应固件才解锁：去「固件」页选「★ 实验版·表盘兼容 + EAP/召唤」或「★ 实验版·稳定版 + EAP/召唤」刷进去，回来就能开。")
+                    Text("带 🔒 的行要刷改造固件才解锁：到「固件」页换一版改造固件刷进去，回来锁就开了。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.dimSoft)
                         .padding(.top, 8)
@@ -512,7 +511,7 @@ struct ContentView: View {
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(Theme.text)
                     if locked {
-                        Text("🔒 需特殊固件")
+                        Text("🔒 需改造固件")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Theme.warn)
                             .padding(.horizontal, 6)
@@ -531,13 +530,6 @@ struct ContentView: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
-
-                if locked, let need = sw.needsFw {
-                    Text(need)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.warn)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             Spacer(minLength: 8)
             Button {
