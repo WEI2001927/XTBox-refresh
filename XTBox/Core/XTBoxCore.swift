@@ -267,7 +267,7 @@ enum XTSwitch {
 
     enum V5Kind {
         case absent
-        case `144_0`
+        case legacy144          // 对应源码里的 144/0 隐道
         case v5
         case unknown
     }
@@ -423,7 +423,7 @@ enum XTSwitch {
 
     static func classifyV5(_ bytes: [UInt8]) -> V5Kind {
         if bytes.isEmpty { return .absent }
-        if bytes.count >= 6, bytes[0] == 0xFF, bytes[1] == 0xFF { return .`144_0` }
+        if bytes.count >= 6, bytes[0] == 0xFF, bytes[1] == 0xFF { return .legacy144 }
         if bytes.contains(0x58), bytes.contains(0x54) { return .v5 }
         return .unknown
     }
