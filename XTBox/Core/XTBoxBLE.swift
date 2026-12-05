@@ -156,10 +156,19 @@ final class XTBoxBLE: NSObject, ObservableObject {
     private var wantReconnect = false
     private var reconnectTask: Task<Void, Never>?
     private var discoverStart: Date?
+    private var seenNames: [String] = []
+    private var pendingScan = false
+    private var rescanTries = 0
+    private var skipLogged = 0
 
     private let serviceData = CBUUID(string: XTO.uuidData)
     private let serviceOTA  = CBUUID(string: XTO.uuidOTA)
     private let serviceNUS  = CBUUID(string: XTO.uuidNUS)
+    private var knownServices: [CBUUID] {
+        [serviceData, serviceOTA, serviceNUS,
+         CBUUID(string: XTO.uuidDataWrite), CBUUID(string: XTO.uuidOTAWrite),
+         CBUUID(string: XTO.uuidNUSRX)]
+    }
 
     override init() {
         super.init()
@@ -187,6 +196,7 @@ final class XTBoxBLE: NSObject, ObservableObject {
     // MARK: 扫描 / 断开
 
     func startScan() {
+        pendingScan = true
         guard central.state == .poweredOn else {
             switch central.state {
             case .poweredOff:    state = .bluetoothOff
@@ -196,10 +206,19 @@ final class XTBoxBLE: NSObject, ObservableObject {
             }
             return
         }
+        pendingScan = false
         state = .scanning
-        log("开始搜索 XiaoteBox…")
-        central.scanForPeripherals(withServices: [serviceData, serviceOTA, serviceNUS],
+        log("开始搜索 XiaoteBox…（全设备扫描，按名字过滤）")
+        seenNames.removeAll()
+        skipLogged = 0
+        central.scanForPeripherals(withServices: nil,
                                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        // 8 秒还没连上就把"为啥没搜到"写进日志，省得瞎猜
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.state == .scanning else { return }
+            self.log("⚠️ 8 秒没搜到 XiaoteBox：确认盒子已上电、别被另一台手机占着、距离 3 米内；扫描到的设备名已列在上面")
+            self.log("已扫到的设备：\(self.seenNames.isEmpty ? "（一个都没有，蓝牙可能被系统限制）" : self.seenNames.joined(separator: "、"))")
+        }
     }
 
     func disconnect() {
@@ -241,6 +260,20 @@ final class XTBoxBLE: NSObject, ObservableObject {
         for (_, list) in all { for w in list { w.cb(.failure(e)) } }
     }
 
+    /// 断开/失败后自动重扫，最多 5 次；成功连上就清零
+    private func rescanSoon(after seconds: Double) {
+        guard !wantReconnect else { return }         // OTA 有自己的重连流程
+        guard rescanTries < 5 else {
+            log("自动重扫已停（连续 5 次没连上）：点「选择盒子并连接」再试")
+            return
+        }
+        rescanTries += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, self.state != .ready else { return }
+            self.startScan()
+        }
+    }
+
     private func scheduleReconnect() {
         guard wantReconnect else { return }
         reconnectTask?.cancel()
@@ -255,11 +288,19 @@ final class XTBoxBLE: NSObject, ObservableObject {
     private func finishDiscoveryIfPossible() {
         let need = [XTO.uuidDataWrite, XTO.uuidDataNotify]
         let hasData = need.allSatisfy { chars[$0] != nil }
-        let hasOTA  = chars[XTO.uuidOTAWrite] != nil || chars[XTO.uuidNUSRX] != nil
-        guard hasData && hasOTA else { return }
+        guard hasData else {
+            let got = chars.keys.sorted().joined(separator: "、")
+            log("⚠️ 还没对上数据通道，已发现特征：\(got.isEmpty ? "（空）" : got)")
+            return
+        }
+        let hasOTA = chars[XTO.uuidOTAWrite] != nil || chars[XTO.uuidNUSRX] != nil
         state = .ready
+        rescanTries = 0
         deviceName = peripheral?.name ?? ""
         log("服务就绪，单次写入上限 \(maxWriteLength) 字节")
+        if !hasOTA {
+            log("⚠️ 没发现 OTA 写入特征：能读状态/开关，但刷固件会失败（固件可能不是改造版）")
+        }
     }
 
     private func preferredWriteChar() -> CBCharacteristic? {
@@ -390,7 +431,9 @@ extension XTBoxBLE: CBCentralManagerDelegate {
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
-        case .poweredOn:     state = .idle
+        case .poweredOn:
+            state = .idle
+            if pendingScan { pendingScan = false; startScan() }
         case .poweredOff:    state = .bluetoothOff; log("蓝牙未开启，请在系统设置中打开蓝牙")
         case .unauthorized:  state = .unauthorized; log("未获得蓝牙权限，请在 设置 → 隐私 → 蓝牙 中允许本 App")
         case .unsupported:   state = .unsupported; log("本设备不支持蓝牙低功耗")
@@ -400,9 +443,23 @@ extension XTBoxBLE: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        let name = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? ""
-        guard name.hasPrefix("XiaoteBox") || !name.isEmpty else { return }
-        log("发现设备 \(name)")
+        let local = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let name = peripheral.name ?? local ?? ""
+        let shown = name.isEmpty ? "（无名）\(peripheral.identifier.uuidString.prefix(8))" : name
+        if !seenNames.contains(shown), seenNames.count < 40 { seenNames.append(shown) }
+
+        // 原版口径：名字以 XiaoteBox 开头才认；其余一律不连（以前按"名字非空"连，会抢连耳机/手表）
+        let lower = name.lowercased()
+        let advSvc = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        let svcHit = advSvc.contains { knownServices.contains($0) }
+        guard lower.hasPrefix("xiaotebox") || lower.contains("xiaote") || svcHit else {
+            if state == .scanning {
+                skipLogged += 1
+                if skipLogged <= 12 { log("跳过 \(shown)（RSSI \(RSSI)），不是 XT 盒子") }
+            }
+            return
+        }
+        log("发现设备 \(shown)（RSSI \(RSSI)）")
         connect(peripheral)
     }
 
@@ -410,19 +467,24 @@ extension XTBoxBLE: CBCentralManagerDelegate {
         log("已连接，正在发现服务…")
         state = .discovering
         discoverStart = Date()
-        peripheral.discoverServices([serviceData, serviceOTA, serviceNUS])
+        // 不按 service UUID 过滤：万一固件改了服务表，按 UUID 找会一个服务都发现不到
+        peripheral.discoverServices(nil)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        state = .failed("连接失败：\(error?.localizedDescription ?? "未知")")
+        let why = error?.localizedDescription ?? "未知"
+        state = .failed("连接失败：\(why)")
+        log("连接失败：\(why)")
         scheduleReconnect()
+        rescanSoon(after: 2)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
-        log("连接已断开")
+        log("连接已断开\(error.map { "：\($0.localizedDescription)" } ?? "")")
         cleanupConnection()
         scheduleReconnect()
+        rescanSoon(after: 1)
     }
 }
 
