@@ -448,19 +448,19 @@ struct ContentView: View {
                     .foregroundStyle(Theme.dim)
                     .padding(.bottom, 8)
 
-                if ble.state != .ready {
-                    Text("尚未连接盒子。点上面「选择盒子并连接」，连上后这里会列出可开关的功能（AP 自动变道 / 红绿灯启停等）。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.dimSoft)
-                        .padding(.vertical, 6)
-                } else {
-                    let rows = visibleSwitches
-                    ForEach(rows) { sw in
-                        switchRow(sw)
-                        if sw.id != rows.last?.id {
-                            Divider().overlay(Theme.line)
-                        }
+                let rows = visibleSwitches
+                ForEach(rows) { sw in
+                    switchRow(sw)
+                    if sw.id != rows.last?.id {
+                        Divider().overlay(Theme.line)
                     }
+                }
+
+                if ble.state != .ready {
+                    Text("未连接盒子：开关先摆出来，状态未知（连上后自动读取）。点上面的「选择盒子并连接」，连上才能开关。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.warn)
+                        .padding(.top, 8)
                 }
 
                 Button {
@@ -485,8 +485,11 @@ struct ContentView: View {
     }
 
     private func switchRow(_ sw: SwitchItem) -> some View {
-        let on = XTBoxEngine.isSwitchOn(engine.intentFlags, sw.id)
-        let unmet = (sw.needs != nil) && on && !XTBoxEngine.isSwitchOn(engine.intentFlags, sw.needs ?? "")
+        let connected = ble.state == .ready
+        // 未连接时不谎报状态：全部按"关"画，整行压暗，靠下面的提示说明状态未知
+        let on = connected && XTBoxEngine.isSwitchOn(engine.intentFlags, sw.id)
+        let unmet = connected && (sw.needs != nil) && on
+            && !XTBoxEngine.isSwitchOn(engine.intentFlags, sw.needs ?? "")
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(sw.label)
@@ -517,6 +520,7 @@ struct ContentView: View {
         .padding(.horizontal, unmet ? 8 : 0)
         .background(unmet ? Theme.warnBg.opacity(0.55) : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        .opacity(connected ? 1 : 0.5)
     }
 
     // MARK: 固件
