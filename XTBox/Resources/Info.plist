@@ -30,6 +30,20 @@
 	<string>需要蓝牙连接 XT 盒子，用于读取开关状态与刷写固件。</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>需要蓝牙连接 XT 盒子，用于读取开关状态与刷写固件。</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>XT 盒子固件</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>cn.niumark.xtbox.firmware</string>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchScreen</key>

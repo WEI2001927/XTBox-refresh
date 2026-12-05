@@ -323,6 +323,7 @@ struct ContentView: View {
     @State private var noteExpanded = false
     @State private var fwDrawerOpen = false
     @State private var flashAgree = false
+    @State private var localFirmware: [URL] = []
 
     /// 开关表：文案与顺序逐条对齐镜像站 app.js 的 SW_DEFS
     private static let switchDefs: [SwitchItem] = [
@@ -378,24 +379,22 @@ struct ContentView: View {
         .onAppear {
             engine.ble = ble
             engine.loadBundledFirmware()
+            scanLocalFirmware()
         }
-        // 用 SwiftUI 的 fileImporter 取代自己包 UIDocumentPickerViewController：
-        // 系统的 in-place 打开（asCopy:false）在部分文件提供方 / iCloud 未下载的文件上
-        // 会「点得动但不回 App、也不报错」，fileImporter 会自己收起、并把错误交回来。
-        .fileImporter(isPresented: $showPicker,
-                      allowedContentTypes: [.item, .data],
-                      allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
+        // 用「导入模式」的选择器：选中即复制进沙盒，不依赖就地打开
+        .sheet(isPresented: $showPicker) {
+            DocumentPicker { urls in
                 guard let url = urls.first else {
                     ble.log("已取消选择固件文件")
                     return
                 }
                 load(url)
-            case .failure(let err):
-                ble.log("⚠️ 选择文件失败：\(err.localizedDescription)")
-                ble.log("   若「文件」里点 .bin 没反应，先把它移到「我的 iPhone」或本机下载后再选。")
             }
+        }
+        // 从「文件」App 或其他 App 分享/打开 .bin 到本 App
+        .onOpenURL { url in
+            ble.log("收到外部文件：\(url.lastPathComponent)")
+            load(url)
         }
         .sheet(isPresented: $showShare) {
             if let shareURL { ShareSheet(items: [shareURL]) }
@@ -762,6 +761,7 @@ struct ContentView: View {
         let sel = engine.selectedFirmware
         let pf = sel.map { preflight($0) } ?? FwPreflight()
         return Button {
+            scanLocalFirmware()
             withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen.toggle() }
         } label: {
             HStack(spacing: 8) {
@@ -1012,6 +1012,53 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
             .padding(.bottom, 2)
+
+            if !localFirmware.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 6) {
+                        Text("本机文件")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.accent2)
+                        Text("\(localFirmware.count)")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.dimSoft)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                        Rectangle().fill(Theme.line).frame(height: 1)
+                    }
+                    .padding(.bottom, 2)
+
+                    ForEach(localFirmware, id: \.self) { url in
+                        Button {
+                            noteExpanded = false
+                            load(url)
+                            withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "doc")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.dim)
+                                Text(url.lastPathComponent)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.textBody)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                Spacer(minLength: 4)
+                                if let sz = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int {
+                                    Text("\(sz) 字节")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Theme.dimSoft)
+                                }
+                            }
+                            .padding(.vertical, 7)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.bottom, 8)
+            }
 
             if engine.bundledFirmware.isEmpty {
                 Text("包内固件没读到，用下面的按钮从文件选 .bin。")
@@ -1277,6 +1324,26 @@ struct ContentView: View {
     }
 
     // MARK: 动作
+
+    /// 扫 App 自己的 Documents / Inbox：Finder 文件共享、或「文件」App 里拖进来的 .bin
+    private func scanLocalFirmware() {
+        let fm = FileManager.default
+        var dirs: [URL] = []
+        if let d = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            dirs.append(d)
+            dirs.append(d.appendingPathComponent("Inbox", isDirectory: true))
+        }
+        var out: [URL] = []
+        for dir in dirs {
+            guard let items = try? fm.contentsOfDirectory(at: dir,
+                                                          includingPropertiesForKeys: [.fileSizeKey],
+                                                          options: [.skipsHiddenFiles]) else { continue }
+            for u in items where ["bin", "fw", "img"].contains(u.pathExtension.lowercased()) {
+                out.append(u)
+            }
+        }
+        localFirmware = out.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
 
     private func load(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
