@@ -108,6 +108,7 @@ struct StatusPill: View {
 
     let text: String
     let kind: Kind
+    var icon: String? = nil
 
     private var fg: Color {
         switch kind {
@@ -128,8 +129,12 @@ struct StatusPill: View {
     }
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 11, weight: .semibold))
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon).font(.system(size: 10, weight: .bold))
+            }
+            Text(text).font(.system(size: 11, weight: .semibold))
+        }
             .foregroundStyle(fg)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
@@ -278,7 +283,11 @@ struct ContentView: View {
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(Theme.text)
                 Spacer()
-                StatusPill(text: ble.state.text, kind: stateKind)
+                if ble.state == .ready {
+                    StatusPill(text: ble.state.text, kind: .ok, icon: "checkmark.circle.fill")
+                } else {
+                    StatusPill(text: ble.state.text, kind: stateKind)
+                }
             }
             Text("本地直连 · 无后端 · 数据不出口")
                 .font(.system(size: 13))
@@ -415,6 +424,22 @@ struct ContentView: View {
                 }
             }
 
+            Card(title: "已知固件", badge: "\(XTBoxEngine.knownFirmwareTable.count) 个") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(XTBoxEngine.knownFirmwareTable.indices, id: \.self) { i in
+                        let fw = XTBoxEngine.knownFirmwareTable[i]
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(fw.label)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                            Text("\(fw.version) · \(fw.note)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.dim)
+                        }
+                    }
+                }
+            }
+
             Card(title: "4 · 刷写", badge: engine.otaState.rawValue) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
@@ -465,9 +490,11 @@ struct ContentView: View {
             }
 
             Card(title: "0x370 EPAS 侦察") {
-                Text("改造固件（隐道）/ 144/0 隐道分页 / v5 探针/分页")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.dim)
+                VStack(alignment: .leading, spacing: 6) {
+                    row("改造固件（隐道）", engine.support == .covert || engine.support == .v5 ? "可用" : "—")
+                    row("144/0 隐道分页", engine.channel == .covert ? "当前通道" : "待尝试")
+                    row("v5 探针/分页", engine.channel == .v5 ? "当前通道" : "待尝试")
+                }
             }
 
             Card(title: "日志") {
