@@ -15,6 +15,8 @@
 		CC00000000000000000000B6 /* DocumentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F6 /* DocumentPicker.swift */; };
 		CC00000000000000000000B7 /* ShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F7 /* ShareSheet.swift */; };
 		CC00000000000000000000B8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F8 /* Assets.xcassets */; };
+		CC00000000000000000000B9 /* XTFirmwareCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FA /* XTFirmwareCatalog.swift */; };
+		CC00000000000000000000BA /* Firmware in Resources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FB /* Firmware */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -28,6 +30,8 @@
 		BB00000000000000000000F7 /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheet.swift; sourceTree = "<group>"; };
 		BB00000000000000000000F8 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB00000000000000000000F9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BB00000000000000000000FA /* XTFirmwareCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTFirmwareCatalog.swift; sourceTree = "<group>"; };
+		BB00000000000000000000FB /* Firmware */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Firmware; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -82,6 +86,7 @@
 				BB00000000000000000000F3 /* XTBoxCore.swift */,
 				BB00000000000000000000F4 /* XTBoxBLE.swift */,
 				BB00000000000000000000F5 /* XTBoxEngine.swift */,
+				BB00000000000000000000FA /* XTFirmwareCatalog.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -100,6 +105,7 @@
 			isa = PBXGroup;
 			children = (
 				BB00000000000000000000F8 /* Assets.xcassets */,
+				BB00000000000000000000FB /* Firmware */,
 				BB00000000000000000000F9 /* Info.plist */,
 			);
 			path = Resources;
@@ -164,6 +170,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				CC00000000000000000000B8 /* Assets.xcassets in Resources */,
+				CC00000000000000000000BA /* Firmware in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -179,6 +186,7 @@
 				CC00000000000000000000B3 /* XTBoxCore.swift in Sources */,
 				CC00000000000000000000B4 /* XTBoxBLE.swift in Sources */,
 				CC00000000000000000000B5 /* XTBoxEngine.swift in Sources */,
+				CC00000000000000000000B9 /* XTFirmwareCatalog.swift in Sources */,
 				CC00000000000000000000B6 /* DocumentPicker.swift in Sources */,
 				CC00000000000000000000B7 /* ShareSheet.swift in Sources */,
 			);

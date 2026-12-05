@@ -237,6 +237,7 @@ struct ContentView: View {
     @State private var showPicker = false
     @State private var showShare = false
     @State private var shareURL: URL?
+    @State private var noteExpanded = false
 
     private let switches: [SwitchItem] = [
         SwitchItem(id: "AP_293",    title: "0x293 · 转向灯拨杆拨到底，自动完成变道", desc: "打灯变道注入链闸门"),
@@ -262,7 +263,10 @@ struct ContentView: View {
             dock
         }
         .background(Theme.bg.ignoresSafeArea())
-        .onAppear { engine.ble = ble }
+        .onAppear {
+            engine.ble = ble
+            engine.loadBundledFirmware()
+        }
         .sheet(isPresented: $showPicker) {
             DocumentPicker { urls in
                 guard let url = urls.first else { return }
@@ -393,7 +397,36 @@ struct ContentView: View {
 
     private var firmwareSection: some View {
         VStack(spacing: 12) {
-            Card(title: "3 · 选择固件") {
+            Card(title: "3 · 内置固件", badge: engine.bundledFirmware.isEmpty ? "未载入" : "\(engine.bundledFirmware.count) 个") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if engine.bundledFirmware.isEmpty {
+                        Text("包内固件没读到，用下面的按钮从文件选 .bin。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.dim)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(engine.bundledFirmware) { fw in
+                                Button {
+                                    noteExpanded = false
+                                    engine.selectBundled(id: fw.id)
+                                } label: {
+                                    firmwareRow(fw)
+                                }
+                                .buttonStyle(.plain)
+
+                                if fw.id != engine.bundledFirmware.last?.id {
+                                    Divider().overlay(Theme.line)
+                                }
+                            }
+                        }
+                        Text("点一行就选中，不用连盒子。固件都在 App 里，离线也能刷。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.dimSoft)
+                    }
+                }
+            }
+
+            Card(title: "已选固件", badge: engine.selectedFirmware?.group) {
                 VStack(alignment: .leading, spacing: 10) {
                     if let fw = engine.selectedFirmware {
                         VStack(alignment: .leading, spacing: 4) {
@@ -403,40 +436,31 @@ struct ContentView: View {
                             Text("\(fw.size) 字节 · CRC \(fw.crcHex) · md5t \(fw.md5t)")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(Theme.dim)
+                            if !fw.version.isEmpty, fw.version != "—" {
+                                Text("固件头版本 \(fw.version)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(Theme.dimSoft)
+                            }
+                        }
+                        if !fw.note.isEmpty {
+                            Text(fw.note)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.textBody)
+                                .lineLimit(noteExpanded ? nil : 3)
+                            Button(noteExpanded ? "收起说明" : "展开完整说明") {
+                                noteExpanded.toggle()
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.accent2)
                         }
                     } else {
-                        Text("选择固件文件（.bin）")
+                        Text("还没选固件 —— 点上面任意一行，或从文件导入。")
                             .font(.system(size: 13))
                             .foregroundStyle(Theme.dim)
                     }
 
-                    Text("选文件不需要连接，可以现在挑；刷写前才需要连上盒子。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.dimSoft)
-
-                    Button("选择固件文件（.bin）") { showPicker = true }
+                    Button("从文件选择（.bin）") { showPicker = true }
                         .buttonStyle(SecondaryButtonStyle())
-
-                    if engine.selectedFirmware != nil {
-                        Button("更换固件文件") { showPicker = true }
-                            .buttonStyle(SecondaryButtonStyle())
-                    }
-                }
-            }
-
-            Card(title: "已知固件", badge: "\(XTBoxEngine.knownFirmwareTable.count) 个") {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(XTBoxEngine.knownFirmwareTable.indices, id: \.self) { i in
-                        let fw = XTBoxEngine.knownFirmwareTable[i]
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(fw.label)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Theme.text)
-                            Text("\(fw.version) · \(fw.note)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.dim)
-                        }
-                    }
                 }
             }
 
@@ -473,7 +497,55 @@ struct ContentView: View {
                         .foregroundStyle(Theme.warn)
                 }
             }
+
+            Card(title: "版本对照", badge: "\(XTBoxEngine.knownFirmwareTable.count) 条") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(XTBoxEngine.knownFirmwareTable.indices, id: \.self) { i in
+                        let fw = XTBoxEngine.knownFirmwareTable[i]
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(fw.label)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                            Text("\(fw.version) · \(fw.note)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.dim)
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    private func firmwareRow(_ fw: XTBoxEngine.Firmware) -> some View {
+        let selected = engine.selectedFirmware?.id == fw.id
+        return HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(fw.group.isEmpty ? "固件" : fw.group)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(selected ? Theme.accent2 : Theme.dim)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().stroke(selected ? Theme.accent.opacity(0.6) : Theme.line,
+                                                     lineWidth: 1))
+                    Text("\(fw.size) 字节 · \(fw.crcHex)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Theme.dimSoft)
+                }
+                Text(fw.label)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.text : Theme.textBody)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(3)
+            }
+            Spacer(minLength: 6)
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 15))
+                .foregroundStyle(selected ? Theme.accent2 : Theme.lineSoft)
+                .padding(.top, 2)
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
     }
 
     // MARK: 日志

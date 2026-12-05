@@ -153,7 +153,7 @@ git push origin v1.0
 | `value of optional type ... must be unwrapped` | 可选值 | 贴日志，我补 |
 | `No such module 'XXX'` | import 写错 | 贴日志 |
 | `error: Build input file cannot be found` | 某个 .swift 没上传 | 确认 `XTBox/Core/` 下三个、`UI/` 下三个都在 |
-| `xcrun: error: unable to find utility "xcodebuild"` | runner 镜像不对 | 确认 workflow 里是 `runs-on: macos-14` |
+| `xcrun: error: unable to find utility "xcodebuild"` | runner 镜像不对 | 确认 workflow 里是 `runs-on: macos-15` |
 | `The operation was canceled` 且 6 分钟整 | 超时 | 重跑；持续这样把 `timeout-minutes` 调大 |
 
 日志很长，只贴含 `error:` 和 `note:` 的行就够，通常 5–20 行。

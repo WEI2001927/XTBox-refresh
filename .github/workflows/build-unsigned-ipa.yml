@@ -51,6 +51,28 @@ jobs:
           file check/Payload/XTBox.app/XTBox
           lipo -info check/Payload/XTBox.app/XTBox || true
 
+      - name: Verify bundled firmware
+        run: |
+          set -euo pipefail
+          DIR=check/Payload/XTBox.app/Firmware
+          if [ ! -d "$DIR" ]; then
+            echo "::error::内置固件目录没进包：$DIR 不存在"
+            find check/Payload/XTBox.app -maxdepth 1 -type d -o -maxdepth 1 -name '*.bin' | sort
+            exit 1
+          fi
+          N=$(ls -1 "$DIR"/*.bin | wc -l | tr -d ' ')
+          BYTES=$(cat "$DIR"/*.bin | wc -c | tr -d ' ')
+          echo "包内固件：$N 个 / $BYTES 字节"
+          ls -l "$DIR"
+          if [ "$N" != "12" ]; then echo "::error::固件数量应为 12，实际 $N"; exit 1; fi
+          if [ "$BYTES" != "653224" ]; then echo "::error::固件总字节应为 653224，实际 $BYTES"; exit 1; fi
+          echo "✅ 12 个内置固件已随 App 打包"
+
+      - name: Verify app size
+        run: |
+          du -sh check/Payload/XTBox.app
+          du -sh XTBox-1.0-unsigned-rebuilt.ipa
+
       - uses: actions/upload-artifact@v4
         with:
           name: XTBox-unsigned-ipa

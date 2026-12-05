@@ -6,7 +6,7 @@
 
 ## 路线 1：GitHub Actions 云端 Mac 编译（推荐）
 
-GitHub 的 `macos-14` runner 就是一台真 Mac mini，公开仓库完全免费，私有仓库每月 2000 分钟免费额度。
+GitHub 的 `macos-15` runner 就是一台真 Mac mini，公开仓库完全免费，私有仓库每月 2000 分钟免费额度。
 这个工程编一次大约 2–4 分钟，一个月够你编几百次。
 
 ### 步骤

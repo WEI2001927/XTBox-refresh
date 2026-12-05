@@ -154,13 +154,22 @@ enum XTCrc32 {
         return c
     }
 
-    /// 逐字节：crc = (crc << 8) ^ TBL[((crc >> 8) ^ b) & 0xFF]
-    /// 官方 JS 用的是浮点 t/256 再取整；对 32 位无符号数恒等于 >> 8，这里等价实现。
+    /// 逐字节：crc = (crc << 8) ^ TBL[idx]
+    /// idx 取官方 JS 的写法，**不是**标准的 crc >> 8：
+    ///   高位（crc >= 0x8000_0000）走 (crc + 255) / 256 —— 即 ceil(crc / 256)
+    ///   低位                      走  crc / 256        —— 即 floor(crc / 256)
+    /// 两边取整方向不同是原实现的真实行为，照抄才能和 bootloader、官方清单对上；
+    /// 一律用 >> 8 会让高位样本算错（例：dialcompat_unlocked 应为 169EA02E）。
     static func step(_ seed: UInt32, _ block: ArraySlice<UInt8>) -> UInt32 {
         var crc = seed
         for b in block {
-            let idx = Int((crc >> 8) ^ UInt32(b)) & 0xFF
-            crc = (crc << 8) ^ table[idx]
+            let o: UInt32
+            if crc >= 0x8000_0000 {
+                o = ((crc &+ 255) >> 8) &+ 0xFF00_0000
+            } else {
+                o = crc >> 8
+            }
+            crc = (crc << 8) ^ table[Int((o ^ UInt32(b)) & 0xFF)]
         }
         return crc
     }
