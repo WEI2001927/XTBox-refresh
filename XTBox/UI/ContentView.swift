@@ -257,8 +257,9 @@ struct SwitchItem: Identifiable {
     let id: String
     let label: String
     let desc: String
-    var inverted = false      // 反向位：位清 0 才是"开"
-    var needs: String? = nil  // 依赖位：没开会给出"不会生效"提示
+    var inverted = false       // 反向位：位清 0 才是"开"
+    var needs: String? = nil   // 依赖位：没开会给出"不会生效"提示
+    var needsFw: String? = nil // 需要哪版固件才解锁；nil＝所有固件都能用
 }
 
 // MARK: - 主界面
@@ -305,30 +306,35 @@ struct ContentView: View {
         SwitchItem(id: "TLSSC_3FD", label: "0x3FD 红绿灯启停", desc: "交通灯识别启停"),
         SwitchItem(id: "GOG",       label: "🚦 绿灯续行",
                    desc: "红灯停稳后绿灯亮自动起步（需 gog 补丁固件；还须开下面的闸门使能）",
-                   inverted: true, needs: "GOG_GATE"),
+                   inverted: true, needs: "GOG_GATE",
+                   needsFw: "需 gog 补丁固件（EAP 实验版 / 带 gog 的固件）解锁"),
         SwitchItem(id: "GOG_GATE",  label: "↳ 绿灯续行使能",
                    desc: "固件闸门位，绿灯催起步的前置条件；不开则绿灯永不催"),
         SwitchItem(id: "DND",       label: "0x3C2 免打扰", desc: "方向盘滚轮抑制"),
         SwitchItem(id: "EAP",       label: "EAP 界面层级注入",
-                   desc: "EAP 实验版总闸：0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。开启后自动带自动泊车"),
+                   desc: "EAP 实验版总闸：0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。开启后自动带自动泊车",
+                   needsFw: "需刷 EAP 实验版固件（文件名含 _eap）解锁"),
         SwitchItem(id: "SUMMON",    label: "召唤解锁",
-                   desc: "仅 EAP 实验版固件有效：0x3FD mux1 清 b19（需同时开 EAP）")
+                   desc: "仅 EAP 实验版固件有效：0x3FD mux1 清 b19（需同时开 EAP）",
+                   needsFw: "需刷 EAP 实验版固件（文件名含 _eap）解锁")
     ]
 
-    /// 只显示与当前固件相关的开关（与镜像站 visibleSwDefs 同口径）：
+    /// 开关一律全部显示；能不能拨由「当前所选固件是否解锁」决定。
+    /// 镜像站是直接隐藏（visibleSwDefs），隐藏后用户根本不知道有这两个功能，
+    /// 所以这里反过来：常显 + 上锁标注，告诉他刷哪版固件能解锁。
+    private var visibleSwitches: [SwitchItem] { Self.switchDefs }
+
+    /// 镜像站 visibleSwDefs 的判定口径，改用来算"解锁没解锁"：
     ///   EAP / SUMMON 需要固件 id 里出现 _eap（_eap331 / _eap_nolog 也算）
     ///   GOG 需要 EAP 版、泊车版，或 id 里带 gog
-    private var visibleSwitches: [SwitchItem] {
+    private func fwUnlocked(_ sw: SwitchItem) -> Bool {
+        guard sw.needsFw != nil else { return true }
         let fwId = engine.selectedFirmware?.id ?? ""
         let isEap = fwId.contains("_eap")
-        let isAutopark = fwId.contains("_autopark")
-        let hasGog = fwId.contains("gog")
-        return Self.switchDefs.filter { d in
-            switch d.id {
-            case "EAP", "SUMMON": return isEap
-            case "GOG":           return isEap || isAutopark || hasGog
-            default:              return true
-            }
+        switch sw.id {
+        case "EAP", "SUMMON": return isEap
+        case "GOG":           return isEap || fwId.contains("_autopark") || fwId.contains("gog")
+        default:              return true
         }
     }
 
@@ -456,6 +462,13 @@ struct ContentView: View {
                     }
                 }
 
+                if visibleSwitches.contains(where: { !fwUnlocked($0) }) {
+                    Text("带 🔒 的行要刷对应固件才解锁：去「固件」页选「★ 实验版·表盘兼容 + EAP/召唤」或「★ 实验版·稳定版 + EAP/召唤」刷进去，回来就能开。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.dimSoft)
+                        .padding(.top, 8)
+                }
+
                 if ble.state != .ready {
                     Text("未连接盒子：开关先摆出来，状态未知（连上后自动读取）。点上面的「选择盒子并连接」，连上才能开关。")
                         .font(.system(size: 12))
@@ -486,15 +499,27 @@ struct ContentView: View {
 
     private func switchRow(_ sw: SwitchItem) -> some View {
         let connected = ble.state == .ready
-        // 未连接时不谎报状态：全部按"关"画，整行压暗，靠下面的提示说明状态未知
-        let on = connected && XTBoxEngine.isSwitchOn(engine.intentFlags, sw.id)
-        let unmet = connected && (sw.needs != nil) && on
+        let locked = !fwUnlocked(sw)
+        // 未连接/未解锁时不谎报状态：全部按"关"画，整行压暗，靠说明文字讲清楚
+        let on = connected && !locked && XTBoxEngine.isSwitchOn(engine.intentFlags, sw.id)
+        let unmet = connected && !locked && (sw.needs != nil) && on
             && !XTBoxEngine.isSwitchOn(engine.intentFlags, sw.needs ?? "")
+        let dim = connected && !locked ? 1.0 : 0.55
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(sw.label)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.text)
+                HStack(spacing: 6) {
+                    Text(sw.label)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                    if locked {
+                        Text("🔒 需特殊固件")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.warn)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Theme.warnBg))
+                    }
+                }
                 HStack(spacing: 0) {
                     Text(sw.desc)
                         .font(.system(size: 12))
@@ -506,6 +531,13 @@ struct ContentView: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
+
+                if locked, let need = sw.needsFw {
+                    Text(need)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 8)
             Button {
@@ -514,13 +546,14 @@ struct ContentView: View {
                 SwitchPill(isOn: on)
             }
             .buttonStyle(.plain)
-            .disabled(ble.state != .ready)
+            .disabled(!connected || locked)
         }
         .padding(.vertical, 9)
-        .padding(.horizontal, unmet ? 8 : 0)
-        .background(unmet ? Theme.warnBg.opacity(0.55) : Color.clear)
+        .padding(.horizontal, unmet || locked ? 8 : 0)
+        .background(unmet ? Theme.warnBg.opacity(0.55)
+                    : (locked ? Theme.card2.opacity(0.6) : Color.clear))
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .opacity(connected ? 1 : 0.5)
+        .opacity(dim)
     }
 
     // MARK: 固件
