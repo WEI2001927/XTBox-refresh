@@ -238,7 +238,7 @@ final class XTBoxBLE: NSObject, ObservableObject {
     private func failAllWaiters(_ e: Error) {
         let all = waiters
         waiters.removeAll()
-        for (_, list) in all { for cb in list { cb(.failure(e)) } }
+        for (_, list) in all { for w in list { w.cb(.failure(e)) } }
     }
 
     private func scheduleReconnect() {
