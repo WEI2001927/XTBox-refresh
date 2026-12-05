@@ -67,6 +67,10 @@ final class XTBoxEngine: ObservableObject {
     @Published private(set) var isReading = false
     @Published private(set) var readStage = "读取开关状态"
 
+    /// 刷写参数，对齐镜像站「4 · 刷写」的每包重试 / 包间延时
+    @Published var flashRetries: Int = 8
+    @Published var flashGapMs: Int = 0
+
     @Published private(set) var otaState: XTO.OtaState = .idle
     @Published private(set) var otaProgress: Double = 0
     @Published private(set) var otaMessage = ""
@@ -361,11 +365,13 @@ final class XTBoxEngine: ObservableObject {
             // ③ 逐包发送
             let pk = info.packetLength
             let total = info.totalNumber
+            let retries = min(20, max(1, flashRetries))
+            let gapMs = min(500, max(0, flashGapMs))
             for seq in 0..<total {
                 let start = seq * pk
                 let chunk = Array(fw.data[start..<min(start + pk, fw.data.count)])
                 var ok = false
-                for attempt in 1...8 {
+                for attempt in 1...retries {
                     if !XTFrame.otaFrameAllowed(cmd: 0x72, state: otaState) { break }
                     do {
                         let payload = try await ble.request(frame: XTOTA.dataFrame(type: type, seq: seq, chunk: chunk),
@@ -377,9 +383,12 @@ final class XTBoxEngine: ObservableObject {
                     }
                 }
                 guard ok else {
-                    setOtaState(.recovering, "包 #\(seq + 1) 连续 8 次失败，已中止")
-                    ble.log("❌ 更新失败：包 #\(seq + 1) 连续 8 次失败")
+                    setOtaState(.recovering, "包 #\(seq + 1) 连续 \(retries) 次失败，已中止")
+                    ble.log("❌ 更新失败：包 #\(seq + 1) 连续 \(retries) 次失败")
                     return
+                }
+                if gapMs > 0, seq + 1 < total {
+                    try? await Task.sleep(nanoseconds: UInt64(gapMs) * 1_000_000)
                 }
                 otaProgress = Double(seq + 1) / Double(total)
                 if seq % 16 == 0 {

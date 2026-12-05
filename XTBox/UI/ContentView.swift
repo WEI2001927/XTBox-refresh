@@ -312,6 +312,7 @@ struct ContentView: View {
     @State private var shareURL: URL?
     @State private var noteExpanded = false
     @State private var fwDrawerOpen = false
+    @State private var flashAgree = false
 
     /// 开关表：文案与顺序逐条对齐镜像站 app.js 的 SW_DEFS
     private static let switchDefs: [SwitchItem] = [
@@ -604,145 +605,330 @@ struct ContentView: View {
         .opacity(dim)
     }
 
-    // MARK: 固件（内置固件 + 已选固件 + 刷写 合成一栏）
+    // MARK: 固件（选择固件 + 预检 + 刷写，对齐刷写台「3 · 选择固件 / 4 · 刷写」）
+
+    /// 固件预检结果：镜像站「3 · 选择固件」那六行，全部离线算，不连盒子也能出结果
+    private struct FwPreflight {
+        var sizeText = "—"
+        var lenText = "—"
+        var md5Text = "—"
+        var crcText = "—"
+        var vectorText = "—"
+        var verText = "—"
+        var lenOK = false
+        var md5OK = false
+        var crcOK = false
+        var vectorOK = false
+        var verdict = "未选固件"
+        var ok = false
+    }
+
+    private func preflight(_ fw: XTBoxEngine.Firmware) -> FwPreflight {
+        var r = FwPreflight()
+        let d = fw.data
+        let info = XTCrc32.info(d)
+        let meta = XTFirmwareCatalog.meta(id: fw.id)
+
+        r.sizeText = "\(d.count) 字节（\(info.totalNumber) 包 × \(info.packetLength)B）"
+
+        // 0x08000258：映像总长度（u16 小端）。设备在最后一包拿它跟 OTA 申报长度比对，
+        // 不一致就报「包 #N 连续失败」并断开。
+        if d.count >= 0x25A {
+            let hdrLen = Int(d[0x258]) | Int(d[0x259]) << 8
+            r.lenOK = (hdrLen == d.count)
+            r.lenText = "\(hdrLen) / 实际 \(d.count)"
+                + (r.lenOK ? "  ✓ 一致" : "  ✗ 不一致，刷到末包会失败")
+        } else {
+            r.lenText = "✗ 文件太短，读不到 0x259"
+        }
+
+        // 0x025A..0x0269：整固件 MD5[8:24] 大写。bootloader 在末包校验，不符直接复位断开。
+        let stored = fw.md5t
+        if let want = meta?.md5t, !want.isEmpty {
+            r.md5OK = stored.uppercased() == want.uppercased()
+            r.md5Text = stored + (r.md5OK ? "  ✓ 一致" : "  ✗ 清单为 \(want)")
+        } else {
+            r.md5OK = stored.count == 16 && stored.allSatisfy { $0.isHexDigit }
+            r.md5Text = stored + (r.md5OK ? "  （外部文件，仅格式校验）" : "  ✗ 不是 16 位十六进制")
+        }
+
+        if let want = meta?.crcHex, !want.isEmpty {
+            r.crcOK = fw.crcHex.uppercased() == want.uppercased()
+            r.crcText = "0x" + fw.crcHex + (r.crcOK ? "  ✓ 与清单一致" : "  ✗ 清单为 0x\(want.uppercased())")
+        } else {
+            r.crcOK = true
+            r.crcText = "0x" + fw.crcHex + "  （外部文件，本地计算）"
+        }
+
+        if d.count >= 8 {
+            let sp = UInt32(d[0]) | UInt32(d[1]) << 8 | UInt32(d[2]) << 16 | UInt32(d[3]) << 24
+            let pc = UInt32(d[4]) | UInt32(d[5]) << 8 | UInt32(d[6]) << 16 | UInt32(d[7]) << 24
+            r.vectorOK = (pc & 1) == 1
+            r.vectorText = String(format: "SP=0x%08X  Reset=0x%08X", sp, pc)
+                + (r.vectorOK ? "（Thumb）" : "（⚠ 不是有效 Thumb 地址）")
+        } else {
+            r.vectorText = "✗ 文件太短"
+        }
+
+        r.verText = (fw.version.isEmpty || fw.version == "—") ? "（未检出）" : fw.version
+
+        r.ok = r.lenOK && r.md5OK && r.crcOK && r.vectorOK
+        if r.ok {
+            r.verdict = "预检通过"
+        } else if !r.crcOK {
+            r.verdict = "CRC 不符"
+        } else if !r.lenOK {
+            r.verdict = "头长字段不符"
+        } else if !r.md5OK {
+            r.verdict = "完整性值不符"
+        } else {
+            r.verdict = "向量表异常"
+        }
+        return r
+    }
+
+    private func fwKV(_ k: String, _ v: String, ok: Bool?) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(k)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.dim)
+                .frame(width: 60, alignment: .leading)
+            Text(v)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(ok == nil ? Theme.textBody : (ok! ? Theme.ok : Theme.err))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 
     private var firmwareSection: some View {
-        Card(title: "内置固件与刷写", badge: engine.otaState.rawValue,
+        Card(title: "选择固件与刷写", badge: engine.otaState.rawValue,
              allowsOverflow: fwDrawerOpen) {
             VStack(alignment: .leading, spacing: 12) {
-
-                // 内置固件：抽屉，默认收起
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen.toggle() }
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("内置固件")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.textBody)
-                        Text(fwBadge)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Theme.dimSoft)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.dim)
-                            .rotationEffect(.degrees(fwDrawerOpen ? 0 : -90))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                fwBelowBlock
+                fwSelectRow
+                fwLowerBlock
             }
         }
     }
 
-    /// 抽屉展开时：浮层压在「已选固件 / 刷写」上面，不改动页面布局
-    private var fwBelowBlock: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Divider().overlay(Theme.lineSoft)
+    /// 对齐镜像站的 `<select>`：一行显示当前固件 + 预检结论，点开是抽屉
+    private var fwSelectRow: some View {
+        let sel = engine.selectedFirmware
+        let pf = sel.map { preflight($0) } ?? FwPreflight()
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen.toggle() }
+        } label: {
+            HStack(spacing: 8) {
+                Text("固件")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.dim)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(sel.map { fwRowText($0).title } ?? "未选择固件")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(sel == nil ? Theme.dim : Theme.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Text(sel == nil
+                         ? "包里有 \(engine.bundledFirmware.count) 个，点开挑一个"
+                         : "\(fwGroupTitle(sel!)) · \(sel!.size) 字节 · 点一下换一个")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.dimSoft)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if sel != nil {
+                    Text(pf.verdict)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(pf.ok ? Theme.ok : Theme.err)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(pf.ok ? Theme.okBg : Theme.errBg))
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.dim)
+                    .rotationEffect(.degrees(fwDrawerOpen ? 180 : 0))
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.5)))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 
-            // 已选固件
-            VStack(alignment: .leading, spacing: 8) {
+    /// 预检 / 说明 / 刷写：抽屉展开时浮层盖住这一整块，页面布局零位移
+    private var fwLowerBlock: some View {
+        let sel = engine.selectedFirmware
+        let pf = sel.map { preflight($0) } ?? FwPreflight()
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text("已选固件")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.textBody)
-                    if let g = engine.selectedFirmware?.group {
-                        Text(g)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Theme.dimSoft)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                    }
+                    Text("预检")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent2)
+                    Text(sel == nil ? "选一个固件就自动算，离线可用"
+                                    : (pf.ok ? "六项全部对上，可以刷" : "有一项不对 —— 先别刷"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(sel == nil ? Theme.dimSoft : (pf.ok ? Theme.dimSoft : Theme.err))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
                     Spacer(minLength: 0)
                 }
 
-                if let fw = engine.selectedFirmware {
+                if sel != nil {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(fw.label)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(Theme.text)
-                        Text("\(fw.size) 字节 · CRC \(fw.crcHex) · md5t \(fw.md5t)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Theme.dim)
-                        if !fw.version.isEmpty, fw.version != "—" {
-                            Text("固件头版本 \(fw.version)")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(Theme.dimSoft)
-                        }
+                        fwKV("大小", pf.sizeText, ok: nil)
+                        fwKV("头长字段", pf.lenText, ok: pf.lenOK)
+                        fwKV("完整性值", pf.md5Text, ok: pf.md5OK)
+                        fwKV("CRC32", pf.crcText, ok: pf.crcOK)
+                        fwKV("向量表", pf.vectorText, ok: pf.vectorOK)
+                        fwKV("版本串", pf.verText, ok: nil)
                     }
-                    if !fw.note.isEmpty {
-                        Text(fw.note)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textBody)
-                            .lineLimit(noteExpanded ? nil : 3)
-                        Button(noteExpanded ? "收起说明" : "展开完整说明") {
-                            noteExpanded.toggle()
-                        }
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.accent2)
-                    }
-                } else {
-                    Text("还没选固件 —— 点上面「内置固件」任意一行，或从文件导入。")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.dim)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.35)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
+                } else if !engine.bundledFirmware.isEmpty {
+                    Text("包内 \(engine.bundledFirmware.count) 个固件随 App 带走，不连盒子也能算出 CRC32 / 头长字段 / md5t。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.dimSoft)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-
-                Button("选择固件文件（.bin）") { showPicker = true }
-                    .buttonStyle(SecondaryButtonStyle())
             }
+
+            if let fw = sel, !fw.note.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(fw.note)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textBody)
+                        .lineLimit(noteExpanded ? nil : 2)
+                    Button(noteExpanded ? "收起说明" : "展开完整说明") {
+                        noteExpanded.toggle()
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.accent2)
+                }
+            }
+
+            Button("选择固件文件（.bin）") { showPicker = true }
+                .buttonStyle(SecondaryButtonStyle())
 
             Divider().overlay(Theme.lineSoft)
 
-            // 刷写
-            VStack(alignment: .leading, spacing: 10) {
-                Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
-                    .font(.system(size: 12))
-                    .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
-
-                if engine.otaState == .flashing || engine.otaState == .verifying {
-                    ProgressView(value: engine.otaProgress)
-                        .tint(Theme.accent)
-                }
-
-                Button {
-                    Task { await engine.flash() }
-                } label: {
-                    Text(engine.otaState == .flashing ? "正在刷写固件 —— 开关已锁定" : "开始刷写")
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(ble.state != .ready || engine.selectedFirmware == nil
-                          || engine.otaState == .flashing)
-
-                Button("解除写通道锁定") {
-                    Task { await engine.unlockWriteChannel() }
-                }
-                .buttonStyle(SecondaryButtonStyle())
-
-                Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.dimSoft)
-                Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.warn)
-            }
+            fwFlashBlock
         }
         .overlay(alignment: .top) {
             if fwDrawerOpen { fwDrawerPanel }
         }
     }
 
-    /// 展开后铺在卡上的固件抽屉：浮层盖住下面的「已选固件 / 刷写」，布局零位移。
+    /// 刷写：参数（每包重试 / 包间延时）+ 风险勾选 + 开始刷写，对齐镜像站「4 · 刷写」
+    private var fwFlashBlock: some View {
+        let sel = engine.selectedFirmware
+        let pfOk = sel.map { preflight($0).ok } ?? false
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
+                .font(.system(size: 12))
+                .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
+                .fixedSize(horizontal: false, vertical: true)
+
+            fwStepRow("每包重试", value: $engine.flashRetries, range: 1...20, unit: " 次")
+            fwStepRow("包间延时", value: $engine.flashGapMs, range: 0...500, unit: " ms")
+            Text("丢包频繁就把「包间延时」调到 10–20ms；重试次数越大越耐丢包，代价是失败时等得久。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.dimSoft)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if engine.otaState == .flashing || engine.otaState == .verifying {
+                ProgressView(value: engine.otaProgress)
+                    .tint(Theme.accent)
+            }
+
+            Button {
+                flashAgree.toggle()
+            } label: {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: flashAgree ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 15))
+                        .foregroundStyle(flashAgree ? Theme.accent2 : Theme.dim)
+                    Text("我知道刷写有风险：中途断电会停在 bootloader，回退需重刷官方原版。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(flashAgree ? Theme.textBody : Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                Task { await engine.flash() }
+            } label: {
+                Text(engine.otaState == .flashing ? "正在刷写固件 —— 开关已锁定" : "开始刷写")
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(ble.state != .ready || sel == nil || !pfOk || !flashAgree
+                      || engine.otaState == .flashing || engine.otaState == .verifying)
+
+            Button("解除写通道锁定") {
+                Task { await engine.unlockWriteChannel() }
+            }
+            .buttonStyle(SecondaryButtonStyle())
+
+            Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.dimSoft)
+            Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.warn)
+        }
+    }
+
+    private func fwStepRow(_ title: String, value: Binding<Int>,
+                           range: ClosedRange<Int>, unit: String) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.dim)
+            Spacer(minLength: 4)
+            Button {
+                if value.wrappedValue > range.lowerBound { value.wrappedValue -= 1 }
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 24, height: 20)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(value.wrappedValue > range.lowerBound ? Theme.accent2 : Theme.dimSoft)
+
+            Text("\(value.wrappedValue)\(unit)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Theme.textBody)
+                .frame(minWidth: 46)
+
+            Button {
+                if value.wrappedValue < range.upperBound { value.wrappedValue += 1 }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 24, height: 20)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(value.wrappedValue < range.upperBound ? Theme.accent2 : Theme.dimSoft)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.bg.opacity(0.4)))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.lineSoft, lineWidth: 1))
+    }
+
+    /// 展开后铺在卡上的固件抽屉：浮层盖住「预检 / 刷写」，布局零位移。
     /// 列表限制在 288pt 的框里自己滚，框再高也不会把页面撑开。
     private var fwDrawerPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("内置固件")
+                Text("选择固件")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.dimSoft)
                 Text(fwBadge)
@@ -854,15 +1040,14 @@ struct ContentView: View {
     private var fwFooter: String {
         let n = engine.bundledFirmware.count
         let v = engine.bundledVerified
-        let check = v == n ? "全部校验通过（长度 / CRC32 / md5t）"
-                           : "校验通过 \(v)/\(n)，对不上的那项在「日志」页打了 ⚠️"
-        return "共 \(fwTotalBytes) 字节 · \(n) 个\(check)· 点一行就选中并收起抽屉，不用连盒子，离线也能刷。"
+        let check = v == n ? "全部预检通过（长度 / CRC32 / md5t）"
+                           : "预检通过 \(v)/\(n)，对不上的那项在「日志」页打了 ⚠️"
+        return "共 \(fwTotalBytes) 字节 · \(n) 个\(check)· 点一行就选中并收起抽屉，不用连盒子，离线也能预检。"
     }
 
     private var fwBadge: String {
         guard !engine.bundledFirmware.isEmpty else { return "未载入" }
-        let head = "\(engine.bundledFirmware.count) 个 · \(fwSections.count) 类"
-        return fwDrawerOpen ? head : head + " · 点开"
+        return "\(engine.bundledFirmware.count) 个 · \(fwSections.count) 类"
     }
 
     /// 把长标签拆成「短名 + 一行要点」：
@@ -906,6 +1091,7 @@ struct ContentView: View {
     private func firmwareRow(_ fw: XTBoxEngine.Firmware) -> some View {
         let selected = engine.selectedFirmware?.id == fw.id
         let parsed = fwRowText(fw)
+        let pf = preflight(fw)
         return HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(parsed.title)
@@ -922,6 +1108,12 @@ struct ContentView: View {
                 }
             }
             Spacer(minLength: 6)
+            if !pf.ok {
+                Text(pf.verdict)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Theme.err)
+                    .lineLimit(1)
+            }
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 15))
                 .foregroundStyle(selected ? Theme.accent2 : Theme.lineSoft)
