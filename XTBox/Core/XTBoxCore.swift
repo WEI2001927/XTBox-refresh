@@ -85,7 +85,8 @@ enum XTFrame {
         var out: [UInt8] = [0x55, 0xAA, cmd, sub,
                             UInt8((payload.count >> 8) & 0xFF), UInt8(payload.count & 0xFF)]
         out.append(contentsOf: payload)
-        out.append(out.reduce(0) { $0 &+ $1 } & 0xFF)
+        let chk = out.reduce(UInt8(0)) { $0 &+ $1 }
+        out.append(chk)
         return out
     }
 
@@ -102,7 +103,7 @@ enum XTFrame {
         let len  = Int(bytes[4]) << 8 | Int(bytes[5])
         guard bytes.count >= 6 + len + 1 else { return nil }
         let body = Array(bytes[0..<(6 + len)])
-        let sum  = body.reduce(0) { $0 &+ $1 } & 0xFF
+        let sum  = body.reduce(UInt8(0)) { $0 &+ $1 }
         return Inspected(cmd: bytes[2], sub: bytes[3], len: len,
                          checksum: sum, gateBytes: Array(bytes[6..<(6 + len)]))
     }
@@ -206,11 +207,15 @@ enum XTSwitch {
     enum DecodeError: LocalizedError {
         case badLength(Int, Int)
         case badTag(UInt8, UInt8)
+        case badPrefix(UInt8, UInt8)
         case badPages(Int)
         case badVersion(Int)
         case badPageIndex(Int, Int)
         case badReserved(UInt8)
         case badMagic(UInt32)
+        case badAckLength(Int)
+        case pageChecksumRejected(String)
+        case xdStringRejected(String)
 
         var errorDescription: String? {
             switch self {
@@ -218,6 +223,8 @@ enum XTSwitch {
                 return "页帧长度必须恰好 \(expect) 字节（实际 \(actual)）"
             case let .badTag(a, b):
                 return String(format: "页帧标记不是 58 54，实际 %02x %02x", a, b)
+            case let .badPrefix(a, b):
+                return String(format: "首两字节不是 58 44 / 58 54（实际 %02x %02x）", a, b)
             case let .badPages(n):
                 return "总页数应为 1..\(XTO.swPagesMax)（实际 \(n)）"
             case let .badVersion(v):
@@ -228,6 +235,12 @@ enum XTSwitch {
                 return String(format: "rsv 保留位必须为 0（实际 0x%02X）", v)
             case let .badMagic(v):
                 return String(format: "magic 不匹配（0x%08X）", v)
+            case let .badAckLength(n):
+                return "ACK 内容不足 2 字节（实际 \(n)）"
+            case let .pageChecksumRejected(why):
+                return "XT 前缀但页帧校验被拒：\(why)"
+            case let .xdStringRejected(why):
+                return "XD 前缀但串校验被拒：\(why)"
             }
         }
     }
@@ -315,6 +328,10 @@ enum XTSwitch {
             return .failure(.badLength(XTO.swRespLen, payload.count))
         }
         guard payload[0] == XTO.swPageTag0, payload[1] == XTO.swPageTag1 else {
+            // 58 44 是 XD 健康串的头，不是开关页帧
+            if payload[0] == 0x58, payload[1] == 0x44 {
+                return .failure(.badPrefix(payload[0], payload[1]))
+            }
             return .failure(.badTag(payload[0], payload[1]))
         }
         let pages = Int(payload[3])
@@ -323,9 +340,28 @@ enum XTSwitch {
         let page = Int(payload[2])
         guard page < pages else { return .failure(.badPageIndex(page, pages)) }
         let rsv = payload[5]
-        guard rsv == 0x00 || rsv == 0x01 || rsv == 0x03 else { return .failure(.badReserved(rsv)) }
+        guard rsv == 0x00 || rsv == 0x01 || rsv == 0x03 else {
+            return .failure(.pageChecksumRejected("rsv 保留位 0x\(String(format: "%02X", rsv))"))
+        }
         return .success(Page(ver: Int(payload[4]), page: page, pages: pages,
                              data: Array(payload[6..<(6 + XTO.swPageData)])))
+    }
+
+    /// 0x82/0x01、0x90/0x00 的确认应答：至少 2 字节（状态 + 回显）
+    static func parseAck(_ payload: [UInt8]) -> Result<(UInt8, UInt8), DecodeError> {
+        guard payload.count >= 2 else { return .failure(.badAckLength(payload.count)) }
+        return .success((payload[0], payload[1]))
+    }
+
+    /// 58 44 = "XD"：固件自检健康串，不是开关页帧
+    static func looksLikeXD(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= 2 else { return false }
+        return bytes[0] == 0x58 && bytes[1] == 0x44
+    }
+
+    static func xdStringCheck(_ text: String) -> Result<XDVer, DecodeError> {
+        guard let v = parseXD(text) else { return .failure(.xdStringRejected(text)) }
+        return .success(v)
     }
 
     static func image(from pages: [Page?]) -> [UInt8]? {
@@ -353,12 +389,16 @@ enum XTSwitch {
         let big = le != XTO.swMagic
 
         func u16(_ o: Int) -> UInt16 {
-            big ? (UInt16(img[o]) << 8 | UInt16(img[o + 1]))
-                : (UInt16(img[o + 1]) << 8 | UInt16(img[o]))
+            if big { return UInt16(img[o]) << 8 | UInt16(img[o + 1]) }
+            return UInt16(img[o + 1]) << 8 | UInt16(img[o])
         }
         func u32(_ o: Int) -> UInt32 {
-            big ? (UInt32(img[o]) << 24 | UInt32(img[o + 1]) << 16 | UInt32(img[o + 2]) << 8 | UInt32(img[o + 3]))
-                : (UInt32(img[o + 3]) << 24 | UInt32(img[o + 2]) << 16 | UInt32(img[o + 1]) << 8 | UInt32(img[o]))
+            if big {
+                return UInt32(img[o]) << 24 | UInt32(img[o + 1]) << 16
+                    | UInt32(img[o + 2]) << 8 | UInt32(img[o + 3])
+            }
+            return UInt32(img[o + 3]) << 24 | UInt32(img[o + 2]) << 16
+                | UInt32(img[o + 1]) << 8 | UInt32(img[o])
         }
 
         let cnt331Raw = img.count > 48 ? img[48] : 0
@@ -473,6 +513,13 @@ enum XTOTA {
 
     static func resultFrame() -> [UInt8] {
         XTFrame.build(XTO.Cmd.ota.rawValue, 0x04, [])
+    }
+
+    /// 0x72/0x04 应答里若带 4 字节 CRC，取出来和小地端/大端都比一次
+    static func crcFromResult(_ payload: [UInt8]) -> UInt32? {
+        guard payload.count >= 5 else { return nil }
+        return UInt32(payload[1]) << 24 | UInt32(payload[2]) << 16
+            | UInt32(payload[3]) << 8 | UInt32(payload[4])
     }
 
     static func resultMeaning(_ status: UInt8) -> String {
