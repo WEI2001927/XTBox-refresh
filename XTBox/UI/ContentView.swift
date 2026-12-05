@@ -83,6 +83,62 @@ struct Card<Content: View>: View {
     }
 }
 
+/// 可折叠抽屉卡片：标题行整行可点，默认收起，展开后才渲染内容
+struct DrawerCard<Content: View>: View {
+    let title: String
+    let badge: String?
+    @Binding var isOpen: Bool
+    private let content: () -> Content
+
+    init(title: String, badge: String? = nil,
+         isOpen: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.badge = badge
+        self._isOpen = isOpen
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: isOpen ? 10 : 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { isOpen.toggle() }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                    Spacer(minLength: 4)
+                    if let badge {
+                        Text(badge)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.dim)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.dim)
+                        .rotationEffect(.degrees(isOpen ? 0 : -90))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isOpen {
+                content()
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(14)
+        .background(Theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12).stroke(Theme.line, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 struct SwitchPill: View {
     let isOn: Bool
 
@@ -196,10 +252,13 @@ struct NavigationContainer<Content: View>: View {
 
 // MARK: - 开关条目
 
+/// 开关定义，字段与镜像站 app.js 的 SW_DEFS 一一对应
 struct SwitchItem: Identifiable {
     let id: String
-    let title: String
+    let label: String
     let desc: String
+    var inverted = false      // 反向位：位清 0 才是"开"
+    var needs: String? = nil  // 依赖位：没开会给出"不会生效"提示
 }
 
 // MARK: - 主界面
@@ -238,16 +297,40 @@ struct ContentView: View {
     @State private var showShare = false
     @State private var shareURL: URL?
     @State private var noteExpanded = false
+    @State private var fwDrawerOpen = false
 
-    private let switches: [SwitchItem] = [
-        SwitchItem(id: "AP_293",    title: "0x293 · 转向灯拨杆拨到底，自动完成变道", desc: "打灯变道注入链闸门"),
-        SwitchItem(id: "TLSSC_3FD", title: "红绿灯自动启停", desc: "0x3FD · AP 激活期间识别红绿灯，自动启停"),
-        SwitchItem(id: "DND",       title: "辅助 AP 提醒", desc: "自动处理 AP 开启时的提醒（需 V-R3b+ 固件）"),
-        SwitchItem(id: "EAP",       title: "绕过 / 召唤解锁", desc: "解锁 EAP 默认关闭，开启后掉电持久化"),
-        SwitchItem(id: "GOG_GATE",  title: "0x238 · 进封闭高速自动暂停", desc: "模式位，关闭全部时保留"),
-        SwitchItem(id: "GOG",       title: "红灯停稳后绿灯自动起步（反向位）",
-                   desc: "以上两项是红绿灯启停的子功能，需要 V-R4 固件；母开关关闭时它们不生效。")
+    /// 开关表：文案与顺序逐条对齐镜像站 app.js 的 SW_DEFS
+    private static let switchDefs: [SwitchItem] = [
+        SwitchItem(id: "AP_293",    label: "0x293 全程 AP", desc: "自动变道 / AP 注入"),
+        SwitchItem(id: "TLSSC_3FD", label: "0x3FD 红绿灯启停", desc: "交通灯识别启停"),
+        SwitchItem(id: "GOG",       label: "🚦 绿灯续行",
+                   desc: "红灯停稳后绿灯亮自动起步（需 gog 补丁固件；还须开下面的闸门使能）",
+                   inverted: true, needs: "GOG_GATE"),
+        SwitchItem(id: "GOG_GATE",  label: "↳ 绿灯续行使能",
+                   desc: "固件闸门位，绿灯催起步的前置条件；不开则绿灯永不催"),
+        SwitchItem(id: "DND",       label: "0x3C2 免打扰", desc: "方向盘滚轮抑制"),
+        SwitchItem(id: "EAP",       label: "EAP 界面层级注入",
+                   desc: "EAP 实验版总闸：0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。开启后自动带自动泊车"),
+        SwitchItem(id: "SUMMON",    label: "召唤解锁",
+                   desc: "仅 EAP 实验版固件有效：0x3FD mux1 清 b19（需同时开 EAP）")
     ]
+
+    /// 只显示与当前固件相关的开关（与镜像站 visibleSwDefs 同口径）：
+    ///   EAP / SUMMON 需要固件 id 里出现 _eap（_eap331 / _eap_nolog 也算）
+    ///   GOG 需要 EAP 版、泊车版，或 id 里带 gog
+    private var visibleSwitches: [SwitchItem] {
+        let fwId = engine.selectedFirmware?.id ?? ""
+        let isEap = fwId.contains("_eap")
+        let isAutopark = fwId.contains("_autopark")
+        let hasGog = fwId.contains("gog")
+        return Self.switchDefs.filter { d in
+            switch d.id {
+            case "EAP", "SUMMON": return isEap
+            case "GOG":           return isEap || isAutopark || hasGog
+            default:              return true
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -348,32 +431,35 @@ struct ContentView: View {
 
     // MARK: 开关
 
-    private var switchesSection: some View {
-        Card(title: "2 · 辅助功能开关", badge: engine.isReading ? engine.readStage : "不必重新刷固件") {
-            VStack(spacing: 0) {
-                ForEach(switches, id: \.id) { sw in
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(sw.title)
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(Theme.text)
-                            Text(sw.desc)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.dim)
-                        }
-                        Spacer(minLength: 8)
-                        Button {
-                            Task { await engine.toggle(sw.id) }
-                        } label: {
-                            SwitchPill(isOn: XTSwitch.flagOn(engine.flags, sw.id))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(ble.state != .ready || engine.pendingSwitch != nil)
-                    }
-                    .padding(.vertical, 9)
+    private var switchBadge: String {
+        if ble.state != .ready { return engine.isReading ? engine.readStage : "未连接" }
+        switch engine.channel {
+        case .v5:     return "v5 通道"
+        case .covert: return "144/0 隐道"
+        case .none:   return engine.isReading ? engine.readStage : "已连接"
+        }
+    }
 
-                    if sw.id != switches.last?.id {
-                        Divider().overlay(Theme.line)
+    private var switchesSection: some View {
+        Card(title: "2 · 功能开关", badge: switchBadge) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("连上盒子后，这里会列出可开/关的功能，勾选即时写入盒子并自动回读校验。不必重新刷固件即可改开关；用「解锁版」固件时开关不受授权限制。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.dim)
+                    .padding(.bottom, 8)
+
+                if ble.state != .ready {
+                    Text("尚未连接盒子。点上面「选择盒子并连接」，连上后这里会列出可开关的功能（AP 自动变道 / 红绿灯启停等）。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.dimSoft)
+                        .padding(.vertical, 6)
+                } else {
+                    let rows = visibleSwitches
+                    ForEach(rows) { sw in
+                        switchRow(sw)
+                        if sw.id != rows.last?.id {
+                            Divider().overlay(Theme.line)
+                        }
                     }
                 }
 
@@ -383,21 +469,65 @@ struct ContentView: View {
                     Text(engine.allOffBusy ? "正在关闭…" : "全部关闭（保留模式位）")
                 }
                 .buttonStyle(SecondaryButtonStyle())
+                .disabled(ble.state != .ready)
                 .padding(.top, 10)
 
-                Text("把已开启的辅助功能一次性关掉。模式位（高速门控 / 绿灯续行）会保留，不会被误清。")
+                Text("开关改动会立即写入盒子。写入后自动回读校验，回读一致才算成功。")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.dimSoft)
                     .padding(.top, 6)
+                Text("「全部关闭」只清功能位，模式位（绿灯续行使能 0x10 / 绿灯续行 0x08）保留，不会被误清。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.dimSoft)
+                    .padding(.top, 2)
             }
         }
+    }
+
+    private func switchRow(_ sw: SwitchItem) -> some View {
+        let on = XTBoxEngine.isSwitchOn(engine.intentFlags, sw.id)
+        let unmet = (sw.needs != nil) && on && !XTBoxEngine.isSwitchOn(engine.intentFlags, sw.needs ?? "")
+        return HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(sw.label)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                HStack(spacing: 0) {
+                    Text(sw.desc)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.dim)
+                    if unmet {
+                        Text(" ⚠ 闸门使能未开，此功能不会生效")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.warn)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task { await engine.toggle(sw.id) }
+            } label: {
+                SwitchPill(isOn: on)
+            }
+            .buttonStyle(.plain)
+            .disabled(ble.state != .ready)
+        }
+        .padding(.vertical, 9)
+        .padding(.horizontal, unmet ? 8 : 0)
+        .background(unmet ? Theme.warnBg.opacity(0.55) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     // MARK: 固件
 
     private var firmwareSection: some View {
         VStack(spacing: 12) {
-            Card(title: "3 · 内置固件", badge: engine.bundledFirmware.isEmpty ? "未载入" : "\(engine.bundledFirmware.count) 个") {
+            DrawerCard(title: "3 · 内置固件",
+                       badge: engine.bundledFirmware.isEmpty
+                           ? "未载入"
+                           : (fwDrawerOpen ? "\(engine.bundledFirmware.count) 个" : "\(engine.bundledFirmware.count) 个 · 点开"),
+                       isOpen: $fwDrawerOpen) {
                 VStack(alignment: .leading, spacing: 8) {
                     if engine.bundledFirmware.isEmpty {
                         Text("包内固件没读到，用下面的按钮从文件选 .bin。")
@@ -409,6 +539,7 @@ struct ContentView: View {
                                 Button {
                                     noteExpanded = false
                                     engine.selectBundled(id: fw.id)
+                                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
                                 } label: {
                                     firmwareRow(fw)
                                 }
@@ -419,7 +550,7 @@ struct ContentView: View {
                                 }
                             }
                         }
-                        Text("点一行就选中，不用连盒子。固件都在 App 里，离线也能刷。")
+                        Text("点一行就选中并收起抽屉，不用连盒子。固件都在 App 里，离线也能刷。")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.dimSoft)
                     }

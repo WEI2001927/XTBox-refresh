@@ -231,60 +231,90 @@ final class XTBoxEngine: ObservableObject {
         _ = try await ble.request(frame: frame, expect: [(0x82, 0x01), (0x90, 0x00)])
     }
 
-    func toggle(_ id: String) async {
-        pendingSwitch = id
-        defer { pendingSwitch = nil }
-        var f = intentFlags
-        let mask: UInt8
-        let inverted: Bool
-        switch id {
-        case "AP_293":    mask = XTO.flag293; inverted = false
-        case "TLSSC_3FD": mask = XTO.flag3FD; inverted = false
-        case "DND":       mask = XTO.flagDND; inverted = false
-        case "GOG":       mask = XTO.flag3FDB38; inverted = true
-        case "GOG_GATE":  mask = XTO.flagHWY; inverted = false
-        case "EAP":       mask = XTO.flagUSRegions; inverted = false
-        case "SUMMON":    mask = XTO.flagR79; inverted = false
-        default: return
+    // MARK: 开关位映射（对齐镜像站 lib/xtbox-protocol.js 的 FLAG 表）
+
+    static func flagMask(_ key: String) -> UInt8? {
+        switch key {
+        case "AP_293":    return XTO.flag293      // 0x01
+        case "TLSSC_3FD": return XTO.flag3FD      // 0x02
+        case "DND":       return XTO.flagDND      // 0x04
+        case "GOG":       return XTO.flag3FDB38   // 0x08 反向位：清 0 才是开
+        case "GOG_GATE":  return XTO.flagHWY      // 0x10 绿灯续行的前置闸门
+        case "EAP":       return XTO.flagUSRegions // 0x20 EAP 层级注入 / 自动泊车总闸
+        case "SUMMON":    return XTO.flagR79      // 0x40 召唤解锁
+        default:          return nil
         }
-        let current = inverted ? (f & mask) == 0 : (f & mask) != 0
-        if current { f &= ~mask } else { f |= mask }
-        do {
-            try await sendFlags(f)
-            intentFlags = f
-            await readState()
-            if XTSwitch.flagOn(flags, id) != XTSwitch.flagOn(f, id) {
-                ble?.log(String(format: "⚠️ flags bit 写入未生效：固件可能不是 r79 版（0x%02X）", mask))
+    }
+
+    /// 反向位只有 GOG 一个：位清 0 表示"开"
+    static func isInverted(_ key: String) -> Bool { key == "GOG" }
+
+    static func isSwitchOn(_ flags: UInt8, _ key: String) -> Bool {
+        guard let mask = flagMask(key) else { return false }
+        return isInverted(key) ? (flags & mask) == 0 : (flags & mask) != 0
+    }
+
+    // MARK: 写开关
+
+    private var swBusy = false
+    private var swWant: UInt8?
+
+    /// 串行化写入：连点多个开关只会按"最新意图"重写一次，
+    /// 避免两次写并发打同一个 flags 字节、后写回读把前一次报成不一致（镜像站同样处理）。
+    private func applySwitches(_ target: UInt8) async {
+        swWant = target
+        if swBusy { return }
+        swBusy = true
+        defer { swBusy = false }
+        while let want = swWant {
+            swWant = nil
+            do {
+                try await sendFlags(want)
+                try? await Task.sleep(nanoseconds: 400_000_000)   // 给盒子留落盘时间再回读
+                await readState()
+                if flags == want {
+                    ble?.log(String(format: "回读一致 ✓ flags=0x%02X", flags))
+                } else {
+                    ble?.log(String(format: "回读 0x%02X ≠ 期望 0x%02X（该固件可能不支持这一位）", flags, want))
+                }
+            } catch {
+                ble?.log("写开关失败：\(error.localizedDescription)")
             }
-        } catch {
-            ble?.log("\(id) 切换失败：\(error.localizedDescription)")
         }
+    }
+
+    func toggle(_ id: String) async {
+        guard let mask = Self.flagMask(id) else { return }
+        let inverted = Self.isInverted(id)
+        var f = intentFlags
+        let on = inverted ? (f & mask) == 0 : (f & mask) != 0
+        f = on ? (f & ~mask) : (f | mask)
+        // 镜像站的便利处理：主动打开绿灯续行时，顺带把闸门使能打开，否则等于白开
+        if id == "GOG" && !on { f |= XTO.flagHWY }
+        intentFlags = f
+        pendingSwitch = id
+        await applySwitches(f)
+        pendingSwitch = nil
     }
 
     func allOff() async {
         guard !allOffBusy else { return }
         allOffBusy = true
         defer { allOffBusy = false }
-        let keepMask = XTO.flagHWY | XTO.flag3FDB38     // 模式位保留
-        let f = UInt8(flags & keepMask)
-        do {
-            try await sendFlags(f)
-            await readState()
-            ble?.log("全部关闭完成（保留模式位）")
-        } catch {
-            ble?.log("全部关闭失败：\(error.localizedDescription)")
-        }
+        // 只留模式位：GOG_GATE(0x10) + GOG(0x08)。GOG 是反向位，置 1 才是关，
+        // 所以"关掉绿灯续行"要把它置 1；闸门使能留着不误清。
+        let keep = UInt8(XTO.flagHWY | XTO.flag3FDB38)
+        let f = UInt8(flags & keep)
+        intentFlags = f
+        await applySwitches(f)
+        ble?.log("全部关闭完成（保留模式位）")
     }
 
     func setR79Flag(_ bit: UInt8, on: Bool) async {
-        var f = flags
+        var f = intentFlags
         if on { f |= bit } else { f &= ~bit }
-        do {
-            try await sendFlags(f)
-            await readState()
-        } catch {
-            ble?.log("写入失败：\(error.localizedDescription)")
-        }
+        intentFlags = f
+        await applySwitches(f)
     }
 
     /// 解除写通道锁定（中断后复位 OTA 状态，不发帧）
