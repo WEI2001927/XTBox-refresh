@@ -57,6 +57,20 @@ enum XTBLEError: LocalizedError {
     }
 }
 
+// MARK: - 一次性 continuation
+
+final class XTCont<T> {
+    private var cont: CheckedContinuation<T, Error>?
+
+    init(_ c: CheckedContinuation<T, Error>) { cont = c }
+
+    func resume(_ r: Result<T, Error>) {
+        guard let c = cont else { return }
+        cont = nil
+        c.resume(with: r)
+    }
+}
+
 // MARK: - 串行写队列
 
 final class XTWriteQueue {
@@ -84,7 +98,8 @@ final class XTWriteQueue {
     func didFinishCurrent(token: Int, result: Result<Void, Error>) {
         guard token == currentToken else { return }
         currentToken = nil
-        let cb = items.isEmpty ? nil : items.removeFirst().1
+        var cb: ((Result<Void, Error>) -> Void)?
+        if !items.isEmpty { cb = items.removeFirst().1 }
         busy = !items.isEmpty
         cb?(result)
         pump()
@@ -102,10 +117,10 @@ final class XTWriteQueue {
     var pendingCount: Int { items.count }
 
     private func pump() {
-        guard currentToken == nil, let (data, _) = items.first else { return }
+        guard currentToken == nil, let head = items.first else { return }
         guard let token = nextToken() else { return }
         busy = true
-        onNeedSend?(data, token)
+        onNeedSend?(head.0, token)
     }
 }
 
@@ -132,7 +147,8 @@ final class XTBoxBLE: NSObject, ObservableObject {
     private let demux = XTRxDemux()
     private let writeQueue = XTWriteQueue()
 
-    private var waiters: [String: [(Result<[UInt8], Error>) -> Void]] = [:]
+    private var waiters: [String: [(id: Int, cb: (Result<[UInt8], Error>) -> Void)]] = [:]
+    private var waiterSeed = 0
     private var chunkRemaining: [Data] = []
     private var chunkChar: CBCharacteristic?
     private var chunkToken: Int?
@@ -313,50 +329,40 @@ final class XTBoxBLE: NSObject, ObservableObject {
                 cont.resume(with: r)
             }
         }
-        // 等待任一条 expect 的应答
-        let key = expect.map { "\($0.0):\($0.1)" }.joined(separator: ",")
-        return try await withThrowingTaskGroup(of: [UInt8].self) { group in
-            group.addTask { [weak self] in
-                guard let self else { throw XTBLEError.disconnected }
-                return try await self.awaitReply(key: key)
+        return try await awaitReply(expect, timeoutMs: timeoutMs)
+    }
+
+    /// 等任一条 expect 应答；超时走同一个 continuation，用 XTCont 防止二次 resume
+    private func awaitReply(_ expect: [(UInt8, UInt8)], timeoutMs: Int) async throws -> [UInt8] {
+        let pairs = expect.isEmpty ? [(UInt8(0x00), UInt8(0x00))] : expect
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[UInt8], Error>) in
+            waiterSeed += 1
+            let id = waiterSeed
+            let once = XTCont(cont)
+            let handler: (Result<[UInt8], Error>) -> Void = { r in once.resume(r) }
+            for e in pairs {
+                waiters["\(e.0):\(e.1)", default: []].append((id, handler))
             }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000)
-                throw XTBLEError.timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(max(50, timeoutMs))) { [weak self] in
+                self?.dropWaiters(id: id)
+                once.resume(.failure(XTBLEError.timeout))
             }
-            guard let first = try await group.next() else {
-                group.cancelAll()
-                throw XTBLEError.timeout
-            }
-            group.cancelAll()
-            return first
         }
     }
 
-    private func awaitReply(key: String) async throws -> [UInt8] {
-        try await withCheckedThrowingContinuation { cont in
-            waiters[key, default: []].append { r in
-                cont.resume(with: r)
-            }
+    private func dropWaiters(id: Int) {
+        for (k, list) in waiters {
+            let kept = list.filter { $0.id != id }
+            waiters[k] = kept.isEmpty ? nil : kept
         }
     }
 
     private func resolve(cmd: UInt8, sub: UInt8, payload: [UInt8]) {
         let key = "\(cmd):\(sub)"
-        if var list = waiters[key], !list.isEmpty {
-            let cb = list.removeFirst()
-            waiters[key] = list.isEmpty ? nil : list
-            cb(.success(payload))
-            return
-        }
-        // 通配：expect 里列了多条时按前缀匹配
-        for (k, var list) in waiters where k.split(separator: ",").contains(Substring(key)) {
-            guard !list.isEmpty else { continue }
-            let cb = list.removeFirst()
-            waiters[k] = list.isEmpty ? nil : list
-            cb(.success(payload))
-            return
-        }
+        guard var list = waiters[key], !list.isEmpty else { return }
+        let head = list.removeFirst()
+        waiters[key] = list.isEmpty ? nil : list
+        head.cb(.success(payload))
     }
 
     private func handleNotification(_ data: Data) {
@@ -452,7 +458,8 @@ extension XTBoxBLE: CBPeripheralDelegate {
                     error: Error?) {
         // 有应答写（withResponse）时靠这个回调推进队列；分块写自己管节奏
         guard chunkToken == nil else { return }
-        let result: Result<Void, Error> = error.map { .failure($0) } ?? .success(())
+        let result: Result<Void, Error>
+        if let error = error { result = .failure(error) } else { result = .success(()) }
         writeQueue.didFinishCurrent(token: writeQueue.lastToken, result: result)
     }
 }
