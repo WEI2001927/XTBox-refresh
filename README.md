@@ -20,7 +20,7 @@ open XTBox.xcodeproj
 ```
 
 Xcode → 选中 `XTBox` target → **Signing & Capabilities**：
-把 `PRODUCT_BUNDLE_IDENTIFIER`（默认 `cn.niumark.xtbox`，与原版相同）改成你自己的，
+把 `PRODUCT_BUNDLE_IDENTIFIER`（默认 `cn.yige5d.xt`，与原版 `cn.niumark.xtbox` 不同，可共存）改成你自己的，
 选上你的开发者 Team（免费 Apple ID 也行，7 天有效）。然后 `⌘R` 到真机。
 
 命令行：
@@ -61,7 +61,7 @@ XTBox-replica/
 │  ├─ Core/XTBoxBLE.swift     CoreBluetooth：扫描·GATT·串行写队列·请求应答·危险帧守卫
 │  ├─ Core/XTBoxEngine.swift  能力判定 / 开关读写 / OTA 状态机 / 固件清单
 │  ├─ UI/ContentView.swift    主题·Card·SwitchPill·StatusPill·四个板块·底部 Dock
-│  ├─ UI/DocumentPicker.swift 选 .bin（自定义 UTI cn.niumark.xtbox.firmware）
+│  ├─ UI/DocumentPicker.swift 选 .bin（自定义 UTI cn.yige5d.xt.firmware）
 │  ├─ UI/ShareSheet.swift     导出诊断日志
 │  └─ Resources/              Info.plist（照原版重建）· Assets.xcassets · 原版图标
 ├─ tools/parity_check.py     与原始 IPA 的常量一致性自检

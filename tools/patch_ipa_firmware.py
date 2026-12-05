@@ -13,7 +13,7 @@
 
 用法：
     # 看包内现有固件（含 CRC32 / md5t / 头部版本）
-    python3 tools/patch_ipa_firmware.py --ipa XTBox-1.0-unsigned-rebuilt.ipa --list
+    python3 tools/patch_ipa_firmware.py --ipa 小特盒子2.0.ipa --list
 
     # 替换（可多个 --replace 新文件 覆盖 包内文件名）
     python3 tools/patch_ipa_firmware.py --ipa X.app.ipa --out X.new.ipa \\

@@ -110,7 +110,7 @@ git push -u origin main
 1. 打开**这一次**运行记录（不是 Actions 首页，要点进具体那一条）。
 2. 页面**最底部**有个 **Artifacts** 区块。
 3. 点 `XTBox-unsigned-ipa` 下载，得到一个 `.zip`。
-4. 解压 → `XTBox-1.0-unsigned-rebuilt.ipa`。
+4. 解压 → `小特盒子2.0.ipa`。
 
 这个 ipa 是**未签名**的，体积 300–700 KB，`file` 检查会是
 `Mach-O 64-bit arm64 executable`。

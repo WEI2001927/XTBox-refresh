@@ -25,7 +25,7 @@ git push -u origin main
 3. 推上去后自动开始跑。看 **Actions** 标签页 → `Build unsigned IPA` → 日志。
    第一次大概率会红——那是我这边没 Mac 验证不了的编译错误，把报错贴回来我改。
 4. 绿了以后，页面底部 **Artifacts** 下载 `XTBox-unsigned-ipa`，解压得到
-   `XTBox-1.0-unsigned-rebuilt.ipa`（未签名）。
+   `小特盒子2.0.ipa`（未签名）。
 5. 手动触发：Actions → 左侧 `Build unsigned IPA` → `Run workflow`。
 
 打 tag 会自动发 Release（`.ipa` 直接挂在 Release 页，方便手机下载）：
@@ -49,8 +49,8 @@ git tag v1.0 && git push origin v1.0
 在 TrollStore 支持范围内就优先 TrollStore（最干净，不掉签）；否则 Sideloadly。
 
 > 注意：免费 Apple ID 签出来的 App，**Bundle ID 会被 Sideloadly 自动改成唯一值**，
-> 这没关系；但如果你想两个版本共存，记得让它改。原版 `cn.niumark.xtbox` 是原作者的，
-> 你自己签本来也得换。
+> 这没关系。工程默认 Bundle ID 已是 `cn.yige5d.xt`，和原版 `cn.niumark.xtbox` 不同，
+> 本来就装得到一起；Sideloadly 再改成别的唯一值也不会影响使用。
 
 ---
 
