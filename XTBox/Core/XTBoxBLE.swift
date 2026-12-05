@@ -376,6 +376,9 @@ final class XTBoxBLE: NSObject, ObservableObject {
                 log(String(format: "危险帧守卫拦下 144/0（门控字节 0x%02X）", ins.gateBytes.last ?? 0))
                 continue
             }
+            if ins.cmd == XTO.Cmd.box.rawValue, ins.sub == 0x00, let gate = ins.gateBytes.last {
+                log(String(format: "ℹ️ 144/0 门控字节 0x%02X（照官方逻辑放行）", gate))
+            }
             resolve(cmd: ins.cmd, sub: ins.sub, payload: ins.gateBytes)
         }
     }
@@ -436,8 +439,10 @@ extension XTBoxBLE: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
         for c in service.characteristics ?? [] {
-            chars[c.uuid.uuidString.lowercased()] = c
-            if c.properties.contains(.notify) || c.properties.contains(.indicate) {
+            let id = c.uuid.uuidString.lowercased()
+            chars[id] = c
+            let isNotifyTarget = id == XTO.uuidOTANotify || id == XTO.uuidNUSTX
+            if isNotifyTarget || c.properties.contains(.notify) || c.properties.contains(.indicate) {
                 notifyChars.append(c)
                 peripheral.setNotifyValue(true, for: c)
             }
