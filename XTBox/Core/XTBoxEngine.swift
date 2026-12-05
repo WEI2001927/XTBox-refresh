@@ -83,6 +83,7 @@ final class XTBoxEngine: ObservableObject {
     @Published var selectedFirmware: Firmware?
 
     /// 随 App 打包的 12 个固件（Resources/Firmware/），启动后按目录读入
+    @Published private(set) var bundledVerified = 0   // 长度/CRC32/md5t 三项都对得上的个数
     @Published private(set) var bundledFirmware: [Firmware] = []
     @Published private(set) var bundledLoaded = false
 
@@ -436,6 +437,7 @@ final class XTBoxEngine: ObservableObject {
         guard !bundledLoaded else { return }
         bundledLoaded = true
         var out: [Firmware] = []
+        var verified = 0
         for meta in XTFirmwareCatalog.all {
             guard let bytes = XTFirmwareCatalog.data(for: meta) else {
                 ble?.log("⚠️ 包内缺少固件：\(meta.file)")
@@ -443,22 +445,28 @@ final class XTBoxEngine: ObservableObject {
             }
             let fw = Firmware(id: meta.id, label: meta.label, note: meta.note, group: meta.group,
                               url: XTFirmwareCatalog.fileURL(for: meta), data: bytes)
+            var ok = true
             if fw.size != meta.size {
                 ble?.log("⚠️ \(meta.file) 长度不符：包内 \(meta.size) / 实测 \(fw.size)")
+                ok = false
             } else if fw.crcHex != meta.crcHex {
                 ble?.log("⚠️ \(meta.file) CRC32 不符：清单 \(meta.crcHex) / 实测 \(fw.crcHex)")
+                ok = false
             } else if fw.md5t != meta.md5t {
                 ble?.log("⚠️ \(meta.file) md5t 不符：清单 \(meta.md5t) / 固件头 \(fw.md5t)")
+                ok = false
             }
+            if ok { verified += 1 }
             out.append(fw)
         }
         bundledFirmware = out
+        bundledVerified = verified
         if out.isEmpty {
             ble?.log("⚠️ 内置固件一个都没读到，请用「从文件选择」导入 .bin")
         } else {
             var totalBytes = 0
             for fw in out { totalBytes += fw.size }
-            ble?.log("内置固件已载入 \(out.count) 个（\(totalBytes) 字节）")
+            ble?.log("内置固件已载入 \(out.count) 个（\(totalBytes) 字节）· 校验通过 \(verified)/\(out.count)")
         }
     }
 

@@ -553,35 +553,53 @@ struct ContentView: View {
     private var firmwareSection: some View {
         VStack(spacing: 12) {
             DrawerCard(title: "3 · 内置固件",
-                       badge: engine.bundledFirmware.isEmpty
-                           ? "未载入"
-                           : (fwDrawerOpen ? "\(engine.bundledFirmware.count) 个" : "\(engine.bundledFirmware.count) 个 · 点开"),
+                       badge: fwBadge,
                        isOpen: $fwDrawerOpen) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     if engine.bundledFirmware.isEmpty {
                         Text("包内固件没读到，用下面的按钮从文件选 .bin。")
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.dim)
                     } else {
-                        VStack(spacing: 0) {
-                            ForEach(engine.bundledFirmware) { fw in
-                                Button {
-                                    noteExpanded = false
-                                    engine.selectBundled(id: fw.id)
-                                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
-                                } label: {
-                                    firmwareRow(fw)
+                        ForEach(fwSections, id: \.title) { sec in
+                            VStack(alignment: .leading, spacing: 0) {
+                                HStack(spacing: 6) {
+                                    Text(sec.title)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(Theme.accent2)
+                                    Text("\(sec.items.count)")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(Theme.dimSoft)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                                    Rectangle()
+                                        .fill(Theme.line)
+                                        .frame(height: 1)
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.bottom, 2)
 
-                                if fw.id != engine.bundledFirmware.last?.id {
-                                    Divider().overlay(Theme.line)
+                                ForEach(sec.items) { fw in
+                                    Button {
+                                        noteExpanded = false
+                                        engine.selectBundled(id: fw.id)
+                                        withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
+                                    } label: {
+                                        firmwareRow(fw)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if fw.id != sec.items.last?.id {
+                                        Divider().overlay(Theme.lineSoft)
+                                    }
                                 }
                             }
+                            .padding(.top, sec.title == fwSections.first?.title ? 0 : 6)
                         }
-                        Text("点一行就选中并收起抽屉，不用连盒子。固件都在 App 里，离线也能刷。")
+                        Text(fwFooter)
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.dimSoft)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -676,35 +694,108 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 内置固件分组
+
+    private struct FwGroup { let title: String; let items: [XTBoxEngine.Firmware] }
+
+    private static let fwGroupOrder = ["★ 推荐先用", "实验版·表盘兼容",
+                                      "V-R4 系（不连官方表盘）", "测试版 V3 / V1", "官方与回退"]
+
+    private var fwTotalBytes: Int { engine.bundledFirmware.reduce(0) { $0 + $1.size } }
+
+    private func fwGroupTitle(_ fw: XTBoxEngine.Firmware) -> String {
+        let id = fw.id
+        if id.contains("_1130_eap331") { return "测试版 V3 / V1" }
+        if id.contains("_rollback") || id.hasPrefix("A1_stock") { return "官方与回退" }
+        if id.contains("vr4e") { return "V-R4 系（不连官方表盘）" }
+        if id.contains("_eap") || id.contains("_autopark") { return "实验版·表盘兼容" }
+        return "★ 推荐先用"
+    }
+
+    private var fwSections: [FwGroup] {
+        var buckets: [String: [XTBoxEngine.Firmware]] = [:]
+        for fw in engine.bundledFirmware { buckets[fwGroupTitle(fw), default: []].append(fw) }
+        return Self.fwGroupOrder.compactMap { title in
+            buckets[title].map { FwGroup(title: title, items: $0) }
+        }
+    }
+
+    private var fwFooter: String {
+        let n = engine.bundledFirmware.count
+        let v = engine.bundledVerified
+        let check = v == n ? "全部校验通过（长度 / CRC32 / md5t）"
+                           : "校验通过 \(v)/\(n)，对不上的那项在「日志」页打了 ⚠️"
+        return "共 \(fwTotalBytes) 字节 · \(n) 个\(check)· 点一行就选中并收起抽屉，不用连盒子，离线也能刷。"
+    }
+
+    private var fwBadge: String {
+        guard !engine.bundledFirmware.isEmpty else { return "未载入" }
+        let head = "\(engine.bundledFirmware.count) 个 · \(fwSections.count) 类"
+        return fwDrawerOpen ? head : head + " · 点开"
+    }
+
+    /// 把长标签拆成「短名 + 一行要点」：
+    /// 「★★ 解锁版·新版稳定（无需激活｜3/Y｜官方表盘兼容｜AP自动变道+红绿灯）」
+    ///   → (解锁版·新版稳定, 无需激活 · 3/Y · 官方表盘兼容 · AP自动变道+红绿灯)
+    private func fwShortLabel(_ label: String) -> (title: String, sub: String) {
+        var head = label
+        var tail = ""
+        if let i = label.firstIndex(of: "（") ?? label.firstIndex(of: "(") {
+            head = String(label[..<i])
+            let rest = label[label.index(after: i)...]
+            tail = (rest.hasSuffix("）") || rest.hasSuffix(")")) ? String(rest.dropLast()) : String(rest)
+        }
+        head = head.replacingOccurrences(of: "★★ ", with: "")
+                   .replacingOccurrences(of: "★ ", with: "")
+        let sub = tail.split(separator: "｜")
+            .map { seg -> String in
+                // 有的标签把右括号收在第一段里（「（无需激活）｜3/Y｜…」），逐段剥掉
+                var t = String(seg).trimmingCharacters(in: .whitespaces)
+                while t.hasSuffix("）") || t.hasSuffix(")") { t = String(t.dropLast()) }
+                return t.trimmingCharacters(in: .whitespaces)
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        return (head, sub)
+    }
+
+    /// 标签里没有括号说明时（三个 V3 / V1），用 id 补一行短要点
+    private func fwRowText(_ fw: XTBoxEngine.Firmware) -> (title: String, sub: String) {
+        var r = fwShortLabel(fw.label)
+        guard r.sub.isEmpty else { return r }
+        if fw.id.contains("eap331") {
+            var bits = ["EAP331", "持久化"]
+            if fw.id.contains("nolog") { bits.append("不写日志") } else { bits.append("带调试日志") }
+            if fw.id.hasSuffix("_nolog_persist") { bits.append("未带 gog 修正") }
+            r.sub = bits.joined(separator: " · ")
+        }
+        return r
+    }
+
     private func firmwareRow(_ fw: XTBoxEngine.Firmware) -> some View {
         let selected = engine.selectedFirmware?.id == fw.id
-        return HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(fw.group.isEmpty ? "固件" : fw.group)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(selected ? Theme.accent2 : Theme.dim)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().stroke(selected ? Theme.accent.opacity(0.6) : Theme.line,
-                                                     lineWidth: 1))
-                    Text("\(fw.size) 字节 · \(fw.crcHex)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Theme.dimSoft)
-                }
-                Text(fw.label)
+        let parsed = fwRowText(fw)
+        return HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(parsed.title)
                     .font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? Theme.text : Theme.textBody)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(3)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if !parsed.sub.isEmpty {
+                    Text(parsed.sub)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.dimSoft)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 6)
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 15))
                 .foregroundStyle(selected ? Theme.accent2 : Theme.lineSoft)
-                .padding(.top, 2)
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .contentShape(Rectangle())
     }
 
