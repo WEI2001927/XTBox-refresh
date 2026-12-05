@@ -109,6 +109,15 @@ MIRROR = [
     ("固件", "展开完整说明"),
 ]
 
+# 本轮新增、原版与镜像站都没有的文案（正向校验：改坏了要能发现）
+ADDED = [
+    ("安全须知", "实车测试安全须知"),
+    ("安全须知", "测试前必做： ① 车辆停稳、挂 P 档、空载；② 选封闭场地或空旷路段"),
+    ("安全须知", "一次只开一个功能，确认表现正常再开下一个，不要同时叠加多个改动"),
+    ("安全须知", "严禁在公共道路上启用或测试，仅限在封闭场地内做功能验证"),
+    ("安全须知", "建议每次测试前后各记录一次车辆状态（仪表、报警、续航）"),
+]
+
 
 def main():
     ipa = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_IPA
@@ -151,12 +160,20 @@ def main():
         else:
             m_miss += 1
 
+    print("\n[本轮新增文案]")
+    a_ok = a_miss = 0
+    for group, text in ADDED:
+        found = text.encode("utf-8") in blob
+        print(f"  {'FOUND  ' if found else 'MISSING'}  [{group}] {text[:34]}")
+        if found: a_ok += 1
+        else:     a_miss += 1
+
     print("\n[按镜像站重写（原版文案，主动弃用）]")
     for group, text, new in RELABELED:
         print(f"  RELABELED  {text}  →  {new}")
 
-    print(f"\n汇总：原版语料 {ok}/{ok + miss}   镜像站文案 {m_ok}/{m_ok + m_miss}")
-    return 0 if (miss == 0 and m_miss == 0) else 1
+    print(f"\n汇总：原版语料 {ok}/{ok + miss}   镜像站文案 {m_ok}/{m_ok + m_miss}   新增文案 {a_ok}/{a_ok + a_miss}")
+    return 0 if (miss == 0 and m_miss == 0 and a_miss == 0) else 1
 
 
 if __name__ == "__main__":

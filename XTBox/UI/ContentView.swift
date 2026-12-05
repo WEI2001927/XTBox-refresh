@@ -28,6 +28,8 @@ enum Theme {
     static let warn      = Color(hex: 0xF59E0B)
     static let warnBg    = Color(hex: 0x2E2110)
     static let err       = Color(hex: 0xEF4444)
+    static let note      = Color(hex: 0xE9C87D)   // 安全须知的暖金字
+    static let noteLine  = Color(hex: 0x8A6428)   // 安全须知的描边
     static let errBg     = Color(hex: 0x2E1414)
 }
 
@@ -298,7 +300,7 @@ struct ContentView: View {
     @State private var showShare = false
     @State private var shareURL: URL?
     @State private var noteExpanded = false
-    @State private var showFwPicker = false
+    @State private var fwDrawerOpen = false
 
     /// 开关表：文案与顺序逐条对齐镜像站 app.js 的 SW_DEFS
     private static let switchDefs: [SwitchItem] = [
@@ -402,34 +404,73 @@ struct ContentView: View {
     // MARK: 连接
 
     private var linkSection: some View {
-        Card(title: "连接盒子", badge: ble.state.text) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(ble.deviceName.isEmpty ? "未连接" : ble.deviceName)
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(Theme.textBody)
-
-                HStack(spacing: 8) {
-                    Text("MCU 版本").font(.system(size: 12)).foregroundStyle(Theme.dim)
-                    Spacer()
-                    Text(ble.firmwareVersion.isEmpty ? "—" : ble.firmwareVersion)
-                        .font(.system(size: 12, design: .monospaced))
+        VStack(spacing: 12) {
+            Card(title: "连接盒子", badge: ble.state.text) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(ble.deviceName.isEmpty ? "未连接" : ble.deviceName)
+                        .font(.system(size: 13, design: .monospaced))
                         .foregroundStyle(Theme.textBody)
-                }
 
-                Button {
-                    ble.startScan()
-                } label: {
-                    HStack(spacing: 6) {
-                        if ble.state == .scanning || ble.state == .connecting || ble.state == .discovering {
-                            ProgressView().tint(.white)
-                        }
-                        Text(ble.state == .ready ? "重新连接" : "选择盒子并连接")
+                    HStack(spacing: 8) {
+                        Text("MCU 版本").font(.system(size: 12)).foregroundStyle(Theme.dim)
+                        Spacer()
+                        Text(ble.firmwareVersion.isEmpty ? "—" : ble.firmwareVersion)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Theme.textBody)
                     }
-                }
-                .buttonStyle(PrimaryButtonStyle())
 
-                Button("断开连接") { ble.disconnect() }
-                    .buttonStyle(SecondaryButtonStyle())
+                    Button {
+                        ble.startScan()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if ble.state == .scanning || ble.state == .connecting || ble.state == .discovering {
+                                ProgressView().tint(.white)
+                            }
+                            Text(ble.state == .ready ? "重新连接" : "选择盒子并连接")
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+
+                    Button("断开连接") { ble.disconnect() }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
+            }
+
+            safetyCard
+        }
+    }
+
+    // MARK: 实车测试安全须知
+
+    /// 一条一段金框：文字照抄实车须知，别改口气
+    private func safetyBox(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.note)
+            .lineSpacing(4)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Theme.card2.opacity(0.72))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10).stroke(Theme.noteLine, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var safetyCard: some View {
+        Card(title: "实车测试安全须知", badge: "先读再试") {
+            VStack(alignment: .leading, spacing: 10) {
+                safetyBox("测试前必做： ① 车辆停稳、挂 P 档、空载；② 选封闭场地或空旷路段，不要在公共道路或车流密集处测试；③ 车上不要坐人（尤其不要坐后排）；④ 先确认原厂功能与仪表显示一切正常，再逐项开启。")
+
+                safetyBox("测试中： ① 一次只开一个功能，确认表现正常再开下一个，不要同时叠加多个改动；② 行车中禁止操作手机、禁止刷写固件，需要操作请先停车；③ 任何一步出现异常（仪表报警、异响、动力异常、功能误触发），立即停止测试，关闭对应开关并回退固件。")
+
+                safetyBox("测试边界与可用性提醒： 红绿灯自动启停、绿灯续行等辅助驾驶实验功能，严禁在公共道路上启用或测试，仅限在封闭场地内做功能验证。本工具为临时交流测试用途，不保证持续有效或长期可用，如需恢复官方原版，请直接使用官方 App（或官方小程序）恢复原厂版本即可。")
+
+                Text("建议每次测试前后各记录一次车辆状态（仪表、报警、续航），有问题可对照回溯。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -554,10 +595,9 @@ struct ContentView: View {
         Card(title: "内置固件与刷写", badge: engine.otaState.rawValue) {
             VStack(alignment: .leading, spacing: 12) {
 
-                // 内置固件：入口行。列表在独立面板里选，
-                // 展开/收起都不动下面的「已选固件」「刷写」。
+                // 内置固件：抽屉，默认收起
                 Button {
-                    showFwPicker = true
+                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen.toggle() }
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("内置固件")
@@ -570,16 +610,80 @@ struct ContentView: View {
                             .padding(.vertical, 2)
                             .background(Capsule().stroke(Theme.line, lineWidth: 1))
                         Spacer(minLength: 4)
-                        Text("选择")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.accent2)
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.down")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Theme.dim)
+                            .rotationEffect(.degrees(fwDrawerOpen ? 0 : -90))
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                if fwDrawerOpen {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if engine.bundledFirmware.isEmpty {
+                            Text("包内固件没读到，用下面的按钮从文件选 .bin。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.dim)
+                        } else {
+                            // 固定高度的滚动窗口：展开只在这个框里滚，
+                            // 下面的「已选固件」「刷写」位置一动不动。
+                            ScrollView(.vertical, showsIndicators: true) {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    ForEach(fwSections, id: \.title) { sec in
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            HStack(spacing: 6) {
+                                                Text(sec.title)
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(Theme.accent2)
+                                                Text("\(sec.items.count)")
+                                                    .font(.system(size: 9, weight: .semibold))
+                                                    .foregroundStyle(Theme.dimSoft)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                                                Rectangle()
+                                                    .fill(Theme.line)
+                                                    .frame(height: 1)
+                                            }
+                                            .padding(.bottom, 2)
+
+                                            ForEach(sec.items) { fw in
+                                                Button {
+                                                    noteExpanded = false
+                                                    engine.selectBundled(id: fw.id)
+                                                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
+                                                } label: {
+                                                    firmwareRow(fw)
+                                                }
+                                                .buttonStyle(.plain)
+
+                                                if fw.id != sec.items.last?.id {
+                                                    Divider().overlay(Theme.lineSoft)
+                                                }
+                                            }
+                                        }
+                                        .padding(.top, sec.title == fwSections.first?.title ? 0 : 6)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                            }
+                            .frame(height: 288)
+                            .background(Theme.card2.opacity(0.55))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                            Text(fwFooter)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.dimSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .transition(.opacity)
+                }
 
                 Divider().overlay(Theme.lineSoft)
 
@@ -671,80 +775,6 @@ struct ContentView: View {
                 }
             }
         }
-        .sheet(isPresented: $showFwPicker) { firmwarePickerSheet }
-    }
-
-    // MARK: 内置固件选择面板
-
-    /// 独立面板：12 个固件在这里选，选完自动关。
-    /// 这样卡片本身高度恒定，下面的刷写按钮永远不会被列表挤走。
-    private var firmwarePickerSheet: some View {
-        NavigationView {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if engine.bundledFirmware.isEmpty {
-                        Text("包内固件没读到，回到上一页用「选择固件文件（.bin）」导入。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.dim)
-                    } else {
-                        Text(fwBadge)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Theme.dim)
-                        ForEach(fwSections, id: \.title) { sec in
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 6) {
-                                    Text(sec.title)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(Theme.accent2)
-                                    Text("\(sec.items.count)")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(Theme.dimSoft)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                                    Rectangle()
-                                        .fill(Theme.line)
-                                        .frame(height: 1)
-                                }
-                                .padding(.bottom, 2)
-
-                                ForEach(sec.items) { fw in
-                                    Button {
-                                        noteExpanded = false
-                                        engine.selectBundled(id: fw.id)
-                                        showFwPicker = false
-                                    } label: {
-                                        firmwareRow(fw)
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    if fw.id != sec.items.last?.id {
-                                        Divider().overlay(Theme.lineSoft)
-                                    }
-                                }
-                            }
-                            .padding(.top, sec.title == fwSections.first?.title ? 0 : 6)
-                        }
-                        Text(fwFooter)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.dimSoft)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 4)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-            .background(Theme.bg.ignoresSafeArea())
-            .navigationTitle("内置固件")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("关闭") { showFwPicker = false }
-                }
-            }
-        }
-        .navigationViewStyle(.stack)
     }
 
     // MARK: 内置固件分组
@@ -784,7 +814,7 @@ struct ContentView: View {
     private var fwBadge: String {
         guard !engine.bundledFirmware.isEmpty else { return "未载入" }
         let head = "\(engine.bundledFirmware.count) 个 · \(fwSections.count) 类"
-        return head
+        return fwDrawerOpen ? head : head + " · 点开"
     }
 
     /// 把长标签拆成「短名 + 一行要点」：
