@@ -70,7 +70,7 @@ final class XTBoxEngine: ObservableObject {
     @Published private(set) var pendingSwitch: String?
     @Published private(set) var allOffBusy = false
     @Published private(set) var isReading = false
-    @Published private(set) var readStage = ""
+    @Published private(set) var readStage = "读取开关状态"
 
     @Published private(set) var otaState: XTO.OtaState = .idle
     @Published private(set) var otaProgress: Double = 0
@@ -152,7 +152,8 @@ final class XTBoxEngine: ObservableObject {
                 case let .success(pg):
                     pages.append(pg)
                     if pages.count >= pg.pages { break pageLoop }
-                case .failure:
+                case let .failure(err):
+                    ble.log("页帧被拒：\(err.localizedDescription)")
                     break
                 }
             } catch {
@@ -162,6 +163,7 @@ final class XTBoxEngine: ObservableObject {
         guard let img = XTSwitch.image(from: pages), let st = XTSwitch.decodeStatus(img) else { return false }
         apply(st, channel: .v5)
         ble.log(String(format: "v5 读取成功，flags=0x%02X", st.flags))
+        ble.log(String(format: "%@ 读取成功，flags=0x%02X", channel.rawValue, st.flags))
         return true
     }
 
@@ -175,7 +177,16 @@ final class XTBoxEngine: ObservableObject {
                 : XTSwitch.buildQuery(page: [UInt8(p)])
             do {
                 let payload = try await ble.request(frame: frame, expect: [(0x90, 0x00), (0x82, 0x02)])
-                if case let .success(pg) = XTSwitch.decodePage(payload) { pages.append(pg) }
+                if XTSwitch.looksLikeXD(payload),
+                   let txt = String(bytes: payload, encoding: .ascii) {
+                    ble.log("识别到 XD 健康串（\(txt)）")
+                }
+                switch XTSwitch.decodePage(payload) {
+                case let .success(pg):
+                    pages.append(pg)
+                case let .failure(err):
+                    ble.log("页帧被拒：\(err.localizedDescription)")
+                }
             } catch {
                 break legacyLoop
             }
@@ -188,7 +199,7 @@ final class XTBoxEngine: ObservableObject {
         support = .covert
         ble.covertConfirmed = true
         apply(st, channel: .covert)
-        ble.log(String(format: "隐道读取成功，flags=0x%02X", st.flags))
+        ble.log(String(format: "%@ 读取成功，flags=0x%02X", channel.rawValue, st.flags))
         return true
     }
 
@@ -276,6 +287,7 @@ final class XTBoxEngine: ObservableObject {
         setOtaState(.idle, "")
         otaProgress = 0
         r79Unlocked = true
+        ble?.log("用户手动解除")
         ble?.log("🔓 已解除写通道锁定")
     }
 
@@ -348,7 +360,18 @@ final class XTBoxEngine: ObservableObject {
 
             // ④ 等校验 + 重启
             setOtaState(.verifying, "等待盒子校验…")
-            _ = try await ble.request(frame: XTOTA.resultFrame(), expect: [(0x72, 0x04)], timeoutMs: 12000)
+            do {
+                let tail = try await ble.request(frame: XTOTA.resultFrame(),
+                                                 expect: [(0x72, 0x04)], timeoutMs: 12000)
+                if let echo = XTOTA.crcFromResult(tail), echo != info.crcData {
+                    setOtaState(.recovering, "固件 CRC32 与清单不符，已中止")
+                    ble.log(String(format: "固件 CRC32 与清单不符，已中止（盒子回传 0x%08X / 本地 0x%08X）",
+                                   echo, info.crcData))
+                    return
+                }
+            } catch {
+                ble.log("收尾应答异常，按重启处理：\(error.localizedDescription)")
+            }
             setOtaState(.rebooting, "数据包已发完，等待重启")
             ble.log("✅ 固件更新完成，盒子将自动重启")
             scheduleRebootWatchdog()
