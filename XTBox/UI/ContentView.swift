@@ -50,13 +50,16 @@ struct Card<Content: View>: View {
     let badge: String?
     /// true 时允许卡内内容（抽屉浮层）溢出到卡外，不裁剪
     var allowsOverflow: Bool = false
+    /// true 时这张卡吃满页面剩下的高度（内部自己开小窗口滚）
+    var fillsHeight: Bool = false
     private let content: () -> Content
 
     init(title: String, badge: String? = nil, allowsOverflow: Bool = false,
-         @ViewBuilder content: @escaping () -> Content) {
+         fillsHeight: Bool = false, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.badge = badge
         self.allowsOverflow = allowsOverflow
+        self.fillsHeight = fillsHeight
         self.content = content
     }
 
@@ -80,6 +83,7 @@ struct Card<Content: View>: View {
             }
             content()
         }
+        .frame(maxHeight: fillsHeight ? CGFloat.infinity : nil, alignment: .top)
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
         .overlay(
@@ -245,15 +249,16 @@ struct NavigationContainer<Content: View>: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                content()
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
+        // 整页固定：不滚动，板块要么自己定高，要么用 fillsHeight 撑满后内部开小窗口滚
+        VStack(alignment: .leading, spacing: 12) {
+            content()
         }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .frame(maxWidth: 720)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipped()
         .background(Theme.bg)
     }
 }
@@ -498,30 +503,32 @@ struct ContentView: View {
                 Text("连上盒子后，这里会列出可开/关的功能，勾选即时写入盒子并自动回读校验。不必重新刷固件即可改开关；用「解锁版」固件时开关不受授权限制。")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 8)
 
                 let rows = visibleSwitches
-                ForEach(rows) { sw in
-                    switchRow(sw)
-                    if sw.id != rows.last?.id {
-                        Divider().overlay(Theme.line)
-                    }
-                }
+                        ForEach(rows) { sw in
+                            switchRow(sw)
+                            if sw.id != rows.last?.id {
+                                Divider().overlay(Theme.line)
+                            }
+                        }
 
-                if visibleSwitches.contains(where: { !fwUnlocked($0) }) {
-                    Text("带 🔒 的行要刷改造固件才解锁：到「固件」页换一版改造固件刷进去，回来锁就开了。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.dimSoft)
-                        .padding(.top, 8)
-                }
+                        if visibleSwitches.contains(where: { !fwUnlocked($0) }) {
+                            Text("带 🔒 的行要刷改造固件才解锁：到「固件」页换一版改造固件刷进去，回来锁就开了。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.dimSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 8)
+                        }
 
-                if ble.state != .ready {
-                    Text("未连接盒子：开关先摆出来，状态未知（连上后自动读取）。点上面的「选择盒子并连接」，连上才能开关。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.warn)
-                        .padding(.top, 8)
-                }
-
+                        if ble.state != .ready {
+                            Text("未连接盒子：开关先摆出来，状态未知（连上后自动读取）。点上面的「选择盒子并连接」，连上才能开关。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.warn)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 8)
+                        }
                 Button {
                     Task { await engine.allOff() }
                 } label: {
@@ -534,10 +541,12 @@ struct ContentView: View {
                 Text("开关改动会立即写入盒子。写入后自动回读校验，回读一致才算成功。")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.dimSoft)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 6)
                 Text("「全部关闭」只清功能位，模式位（绿灯续行使能 0x10 / 绿灯续行 0x08）保留，不会被误清。")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.dimSoft)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
             }
         }
@@ -629,8 +638,6 @@ struct ContentView: View {
                 fwBelowBlock
             }
         }
-        // 抽屉展开时列表会盖到卡外，给页面补一段滚动余量，小屏也能翻到最后一条
-        .padding(.bottom, fwDrawerOpen ? 520 : 0)
     }
 
     /// 抽屉展开时：浮层压在「已选固件 / 刷写」上面，不改动页面布局
@@ -730,8 +737,8 @@ struct ContentView: View {
         }
     }
 
-    /// 展开后铺在卡上的固件抽屉：12 条全列出来（不裁高度、不内部滚动），
-    /// 只是浮在上面，下面的「已选固件 / 刷写」位置一动不动。
+    /// 展开后铺在卡上的固件抽屉：浮层盖住下面的「已选固件 / 刷写」，布局零位移。
+    /// 列表限制在 288pt 的框里自己滚，框再高也不会把页面撑开。
     private var fwDrawerPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -760,52 +767,58 @@ struct ContentView: View {
                     .foregroundStyle(Theme.dim)
                     .padding(.vertical, 6)
             } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(fwSections, id: \.title) { sec in
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack(spacing: 6) {
-                                Text(sec.title)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(Theme.accent2)
-                                Text("\(sec.items.count)")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(Theme.dimSoft)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                                Rectangle().fill(Theme.line).frame(height: 1)
-                            }
-                            .padding(.bottom, 2)
-
-                            ForEach(sec.items) { fw in
-                                Button {
-                                    noteExpanded = false
-                                    engine.selectBundled(id: fw.id)
-                                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
-                                } label: {
-                                    firmwareRow(fw)
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(fwSections, id: \.title) { sec in
+                            VStack(alignment: .leading, spacing: 0) {
+                                HStack(spacing: 6) {
+                                    Text(sec.title)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(Theme.accent2)
+                                    Text("\(sec.items.count)")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(Theme.dimSoft)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                                    Rectangle().fill(Theme.line).frame(height: 1)
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.bottom, 2)
 
-                                if fw.id != sec.items.last?.id {
-                                    Divider().overlay(Theme.lineSoft)
+                                ForEach(sec.items) { fw in
+                                    Button {
+                                        noteExpanded = false
+                                        engine.selectBundled(id: fw.id)
+                                        withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
+                                    } label: {
+                                        firmwareRow(fw)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if fw.id != sec.items.last?.id {
+                                        Divider().overlay(Theme.lineSoft)
+                                    }
                                 }
                             }
+                            .padding(.top, sec.title == fwSections.first?.title ? 0 : 8)
                         }
-                        .padding(.top, sec.title == fwSections.first?.title ? 0 : 8)
                     }
-
-                    Text(fwFooter)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.dimSoft)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 8)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
                 }
+                .frame(height: 288)
+                .background(Theme.bg.opacity(0.55))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                Text(fwFooter)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.dimSoft)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.lineSoft, lineWidth: 1))
         .shadow(color: Color.black.opacity(0.6), radius: 18, x: 0, y: 10)
@@ -938,28 +951,39 @@ struct ContentView: View {
                 }
             }
 
-            Card(title: "日志") {
+            // 日志越长越占地方：锁进小窗口自己滚，导出按钮固定在底部
+            Card(title: "日志", fillsHeight: true) {
                 VStack(alignment: .leading, spacing: 4) {
-                    if ble.logLines.isEmpty {
-                        Text("暂无记录\n\n连接盒子后，这里会逐条记录每一帧收发。")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Theme.dim)
-                    } else {
-                        ForEach(Array(ble.logLines.suffix(200).indices), id: \.self) { i in
-                            Text(ble.logLines[i])
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(Theme.textBody)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if ble.logLines.isEmpty {
+                                Text("暂无记录\n\n连接盒子后，这里会逐条记录每一帧收发。")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(Theme.dim)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            } else {
+                                ForEach(Array(ble.logLines.suffix(200).indices), id: \.self) { i in
+                                    Text(ble.logLines[i])
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(Theme.textBody)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
                         }
+                        .padding(.trailing, 2)
                     }
+                    .frame(maxHeight: .infinity)
 
                     Button("导出诊断日志") { exportLog() }
                         .buttonStyle(SecondaryButtonStyle())
                         .padding(.top, 6)
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
             }
         }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
+
 
     private func row(_ k: String, _ v: String) -> some View {
         HStack {
