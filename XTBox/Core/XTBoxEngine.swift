@@ -1,0 +1,388 @@
+//
+//  XTBoxEngine.swift
+//  XT盒子
+//
+//  业务层：能力判定 / 开关读写 / OTA 状态机 / 固件清单
+//
+
+import Foundation
+import Combine
+
+final class XTBoxEngine: ObservableObject {
+
+    // MARK: 能力
+
+    enum Support: String {
+        case unknown
+        case v5          // 新版 0x82 标准通道
+        case covert      // 144/0 隐道
+        case none
+    }
+
+    enum Channel: String {
+        case none
+        case v5
+        case covert
+    }
+
+    // MARK: 固件
+
+    struct Firmware: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let note: String
+        let url: URL?
+        let data: [UInt8]
+        var size: Int { data.count }
+        var crcHex: String { String(format: "%08X", XTCrc32.compute(data)) }
+        /// 固件头 0x25A..0x269 的 16 个 ASCII 十六进制字符（整包 MD5[8:24] 大写）
+        var md5t: String {
+            guard data.count >= 0x26A else { return "—" }
+            return String(bytes: data[0x25A..<0x26A], encoding: .ascii) ?? "—"
+        }
+        var version: String {
+            guard let head = String(bytes: data[0..<min(0x400, data.count)], encoding: .ascii) else { return "—" }
+            guard let r = head.range(of: "MCU_") else { return "—" }
+            let tail = head[r.lowerBound...].prefix(28)
+            return String(tail.prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." })
+        }
+    }
+
+    static let knownFirmwareTable: [(label: String, version: String, note: String)] = [
+        ("官方原版 1.1.49", "MCU_V1.1.49_261105", "官方原版固件，完全未改动，可随时刷回"),
+        ("稳定版 1.1.49（3 / Y）", "MCU_V1.1.49_261105", "打灯变道 + 红绿灯自动停车，已实车验证"),
+        ("Model YL 专用 1.1.49", "MCU_V1.1.49_261105", "仅 YL，未实车验收")
+    ]
+
+    // MARK: 对外状态
+
+    @Published var ble: XTBoxBLE? { didSet { bind() } }
+
+    @Published private(set) var support: Support = .unknown
+    @Published private(set) var isR3b = false
+    @Published private(set) var isVr4 = false
+    @Published private(set) var channel: Channel = .none
+
+    @Published var flags: UInt8 = 0
+    @Published var intentFlags: UInt8 = 0
+    @Published private(set) var status: XTSwitch.Status?
+
+    @Published private(set) var pendingSwitch: String?
+    @Published private(set) var allOffBusy = false
+    @Published private(set) var isReading = false
+    @Published private(set) var readStage = ""
+
+    @Published private(set) var otaState: XTO.OtaState = .idle
+    @Published private(set) var otaProgress: Double = 0
+    @Published private(set) var otaMessage = ""
+
+    @Published private(set) var dangerBlocked = 0
+    @Published private(set) var r79Unlocked = false
+
+    @Published var selectedFirmware: Firmware?
+
+    private var bag = Set<AnyCancellable>()
+    private var rebootWatchdog: Task<Void, Never>?
+
+    init(ble: XTBoxBLE? = nil) {
+        self.ble = ble
+        bind()
+    }
+
+    private func bind() {
+        bag.removeAll()
+        guard let ble else { return }
+        ble.$state
+            .removeDuplicates()
+            .sink { [weak self] st in
+                guard let self else { return }
+                if st == .ready {
+                    Task { await self.readState() }
+                }
+            }
+            .store(in: &bag)
+
+        ble.$dangerBlockedCount
+            .assign(to: &$dangerBlocked)
+    }
+
+    // MARK: 读状态
+
+    func readState() async {
+        guard let ble, ble.state == .ready else { return }
+        isReading = true
+        defer { isReading = false }
+
+        // 先要一次版本串（0x72/0x00），拿不到也不影响后面读开关
+        readStage = "正在校验固件版本"
+        if let payload = try? await ble.request(frame: XTOTA.versionFrame(type: [0]),
+                                                expect: [(0x72, 0x00)],
+                                                timeoutMs: 1500) {
+            let text = String(bytes: payload.filter { (0x20...0x7E).contains($0) }, encoding: .ascii)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !text.isEmpty { ble.updateFirmwareVersion(text) }
+        }
+        firmwareVersionCheck(ble.firmwareVersion)
+
+        if await readViaV5() { return }
+        readStage = "尝试隐道 / 标准通道…"
+        _ = await readViaLegacy(covertFirst: true)
+    }
+
+    private func firmwareVersionCheck(_ v: String) {
+        isR3b = XTSwitch.isVr3b(v)
+        isVr4 = XTSwitch.isVr4(v)
+    }
+
+    private func readViaV5() async -> Bool {
+        guard let ble else { return false }
+        readStage = "尝试 v5 探针…"
+        do {
+            _ = try await ble.request(frame: XTSwitch.buildProbeSet(flags: [flags]),
+                                      expect: [(0x82, 0x00), (0x82, 0x02)])
+        } catch {
+            return false
+        }
+        var pages: [XTSwitch.Page?] = []
+        for p in 0..<XTO.swPagesMax {
+            do {
+                let payload = try await ble.request(frame: XTSwitch.buildQuery(page: [UInt8(p)]),
+                                                   expect: [(0x82, 0x02)])
+                switch XTSwitch.decodePage(payload) {
+                case let .success(pg):
+                    pages.append(pg)
+                    if pages.count >= pg.pages { break }
+                case .failure:
+                    break
+                }
+            } catch {
+                break
+            }
+        }
+        guard let img = XTSwitch.image(from: pages), let st = XTSwitch.decodeStatus(img) else { return false }
+        apply(st, channel: .v5)
+        ble.log(String(format: "v5 读取成功，flags=0x%02X", st.flags))
+        return true
+    }
+
+    private func readViaLegacy(covertFirst: Bool) async -> Bool {
+        guard let ble else { return false }
+        var pages: [XTSwitch.Page?] = []
+        let total = covertFirst ? 4 : XTO.swPages
+        for p in 0..<total {
+            let frame = covertFirst
+                ? XTSwitch.buildCovertQuery(apTime: [1], apNumber: [1], driversSeat: [0], page: [UInt8(p)])
+                : XTSwitch.buildQuery(page: [UInt8(p)])
+            do {
+                let payload = try await ble.request(frame: frame, expect: [(0x90, 0x00), (0x82, 0x02)])
+                if case let .success(pg) = XTSwitch.decodePage(payload) { pages.append(pg) }
+            } catch {
+                break
+            }
+        }
+        guard let img = XTSwitch.image(from: pages), let st = XTSwitch.decodeStatus(img) else {
+            readStage = "状态读取失败：该固件可能不含自定义开关协议"
+            support = .none
+            return false
+        }
+        support = .covert
+        ble.covertConfirmed = true
+        apply(st, channel: .covert)
+        ble.log(String(format: "隐道读取成功，flags=0x%02X", st.flags))
+        return true
+    }
+
+    private func apply(_ st: XTSwitch.Status, channel ch: Channel) {
+        channel = ch
+        status = st
+        flags = st.flags
+        intentFlags = st.flags
+        support = ch == .v5 ? .v5 : .covert
+        r79Unlocked = st.diagPatched
+        readStage = "读取完成"
+    }
+
+    // MARK: 写开关
+
+    private func sendFlags(_ f: UInt8) async throws {
+        guard let ble else { throw XTBLEError.notReady }
+        let frame: [UInt8]
+        if channel == .v5 {
+            frame = XTSwitch.buildSet(flags: [f])
+        } else {
+            frame = XTSwitch.buildCovertSave(apTime: [1], apNumber: [1], driversSeat: [0], flags: [f])
+        }
+        _ = try await ble.request(frame: frame, expect: [(0x82, 0x01), (0x90, 0x00)])
+    }
+
+    func toggle(_ id: String) async {
+        pendingSwitch = id
+        defer { pendingSwitch = nil }
+        var f = intentFlags
+        let mask: UInt8
+        let inverted: Bool
+        switch id {
+        case "AP_293":    mask = XTO.flag293; inverted = false
+        case "TLSSC_3FD": mask = XTO.flag3FD; inverted = false
+        case "DND":       mask = XTO.flagDND; inverted = false
+        case "GOG":       mask = XTO.flag3FDB38; inverted = true
+        case "GOG_GATE":  mask = XTO.flagHWY; inverted = false
+        case "EAP":       mask = XTO.flagUSRegions; inverted = false
+        case "SUMMON":    mask = XTO.flagR79; inverted = false
+        default: return
+        }
+        let current = inverted ? (f & mask) == 0 : (f & mask) != 0
+        if current { f &= ~mask } else { f |= mask }
+        do {
+            try await sendFlags(f)
+            intentFlags = f
+            await readState()
+            if XTSwitch.flagOn(flags, id) != XTSwitch.flagOn(f, id) {
+                ble?.log(String(format: "⚠️ flags bit 写入未生效：固件可能不是 r79 版（0x%02X）", mask))
+            }
+        } catch {
+            ble?.log("\(id) 切换失败：\(error.localizedDescription)")
+        }
+    }
+
+    func allOff() async {
+        guard !allOffBusy else { return }
+        allOffBusy = true
+        defer { allOffBusy = false }
+        let keepMask = XTO.flagHWY | XTO.flag3FDB38     // 模式位保留
+        let f = UInt8(flags & keepMask)
+        do {
+            try await sendFlags(f)
+            await readState()
+            ble?.log("全部关闭完成（保留模式位）")
+        } catch {
+            ble?.log("全部关闭失败：\(error.localizedDescription)")
+        }
+    }
+
+    func setR79Flag(_ bit: UInt8, on: Bool) async {
+        var f = flags
+        if on { f |= bit } else { f &= ~bit }
+        do {
+            try await sendFlags(f)
+            await readState()
+        } catch {
+            ble?.log("写入失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 解除写通道锁定（中断后复位 OTA 状态，不发帧）
+    func unlockWriteChannel() async {
+        setOtaState(.idle, "")
+        otaProgress = 0
+        r79Unlocked = true
+        ble?.log("🔓 已解除写通道锁定")
+    }
+
+    // MARK: OTA
+
+    private func setOtaState(_ s: XTO.OtaState, _ msg: String) {
+        otaState = s
+        if !msg.isEmpty { otaMessage = msg }
+        if s == .idle { otaProgress = 0 }
+    }
+
+    func flash() async {
+        guard let ble, let fw = selectedFirmware else { return }
+        guard ble.state == .ready else {
+            ble.log("未连接盒子，刷写按钮已锁定。")
+            return
+        }
+        guard fw.size > 0 else { ble.log("所选文件是空的（0 字节）"); return }
+        guard fw.size <= XTO.maxFirmwareBytes else {
+            ble.log(String(format: "固件过大（%.2f MB），协议上限 16 MB，已中止", Double(fw.size) / 1_048_576.0))
+            return
+        }
+        guard fw.md5t != "—" else { ble.log("固件头缺少 md5t，bootloader 会拒收第二段"); return }
+
+        ble.log("用户发起固件更新")
+        let info = XTCrc32.info(fw.data)
+
+        do {
+            // ① 进入升级模式
+            setOtaState(.enteringOTA, "进入升级模式…")
+            let type: [UInt8] = [0]
+            _ = try await ble.request(frame: XTOTA.versionFrame(type: type),
+                                      expect: [(0x72, 0x00)], timeoutMs: 5000)
+            ble.log("bootloader 已确认")
+
+            // ② 写信息帧（CRC 从这里开始算）
+            setOtaState(.flashing, "发送固件信息…")
+            _ = try await ble.request(frame: XTOTA.infoFrame(type: type, info: info),
+                                      expect: [(0x72, 0x02)], timeoutMs: 5000)
+
+            // ③ 逐包发送
+            let pk = info.packetLength
+            let total = info.totalNumber
+            for seq in 0..<total {
+                let start = seq * pk
+                let chunk = Array(fw.data[start..<min(start + pk, fw.data.count)])
+                var ok = false
+                for attempt in 1...8 {
+                    if !XTFrame.otaFrameAllowed(cmd: 0x72, state: otaState) { break }
+                    do {
+                        let payload = try await ble.request(frame: XTOTA.dataFrame(type: type, seq: seq, chunk: chunk),
+                                                            expect: [(0x72, 0x03)], timeoutMs: 4000)
+                        if payload.count >= 1, payload[0] == 0x00 || payload[0] == 0x01 { ok = true }
+                        if ok { break }
+                    } catch {
+                        ble.log("包 #\(seq + 1) 第 \(attempt) 次失败：\(error.localizedDescription)")
+                    }
+                }
+                guard ok else {
+                    setOtaState(.recovering, "包 #\(seq + 1) 连续 8 次失败，已中止")
+                    ble.log("❌ 更新失败：包 #\(seq + 1) 连续 8 次失败")
+                    return
+                }
+                otaProgress = Double(seq + 1) / Double(total)
+                if seq % 16 == 0 {
+                    otaMessage = "已发送 \(seq + 1)/\(total) 包，每包都等盒子确认后才发下一包，整包约 1–3 分钟。别锁屏。"
+                }
+            }
+            ble.log("数据包已发完")
+
+            // ④ 等校验 + 重启
+            setOtaState(.verifying, "等待盒子校验…")
+            _ = try await ble.request(frame: XTOTA.resultFrame(), expect: [(0x72, 0x04)], timeoutMs: 12000)
+            setOtaState(.rebooting, "数据包已发完，等待重启")
+            ble.log("✅ 固件更新完成，盒子将自动重启")
+            scheduleRebootWatchdog()
+        } catch {
+            setOtaState(.recovering, "固件更新失败")
+            ble.log("❌ 更新失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func scheduleRebootWatchdog() {
+        rebootWatchdog?.cancel()
+        rebootWatchdog = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: 180_000_000_000)   // 180s
+            await MainActor.run {
+                guard self.otaState == .rebooting else { return }
+                self.setOtaState(.recovering, "等待重启超时")
+                self.ble?.log("⚠️ 等待盒子重启超时；确认盒子正常后可手动解除锁定")
+            }
+        }
+    }
+
+    // MARK: 固件载入
+
+    static func firmware(fromFile url: URL, data: Data) -> Firmware {
+        let bytes = [UInt8](data)
+        let name = url.deletingPathExtension().lastPathComponent
+        let label: String
+        if bytes.count < 47_000 {
+            label = "⚠️ 文件只有 \(bytes.count) 字节，不像 MCU 固件（正常约 47–54 KB），确认没选错？"
+        } else {
+            label = name
+        }
+        return Firmware(id: url.lastPathComponent, label: label, note: "",
+                        url: url, data: bytes)
+    }
+}

@@ -1,0 +1,27 @@
+# Codemagic 备用：https://codemagic.io —— 免费额度 500 min/月，直接连 GitHub 仓库
+workflows:
+  xtbox-unsigned:
+    name: XTBox unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: "XTBox.xcodeproj"
+        XCODE_SCHEME: "XTBox"
+    scripts:
+      - name: Build without signing
+        script: |
+          xcodebuild -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM=""
+      - name: Package IPA
+        script: |
+          cd build/Build/Products/Release-iphoneos
+          mkdir -p Payload && cp -R XTBox.app Payload/
+          zip -qr "$CM_BUILD_DIR/XTBox-1.0-unsigned-rebuilt.ipa" Payload
+    artifacts:
+      - XTBox-1.0-unsigned-rebuilt.ipa

@@ -1,0 +1,529 @@
+//
+//  XTBoxCore.swift
+//  XT盒子
+//
+//  协议层：UUID / 帧编解码 / 官方 CRC32 / 开关位 / 状态页解码 / OTA 帧
+//  依据：IPA 符号表（$s5XTBox…）+ 官方静态站 lib/xtbox-protocol.js
+//
+
+import Foundation
+
+// MARK: - 常量
+
+enum XTO {
+
+    // 设备 ATT 表里登记的是厂商 128bit UUID，不是 Bluetooth-base 展开式
+    static let uuidData       = "3fc5b87c-bcc1-11ee-a506-0242ac120002"
+    static let uuidDataWrite  = "3fc5b4a0-bcc1-11ee-a506-0242ac120002"
+    static let uuidDataNotify = "3fc5b5c2-bcc1-11ee-a506-0242ac120002"
+    static let uuidOTA        = "3fc5c678-bcc1-11ee-a506-0242ac120002"
+    static let uuidOTAWrite   = "3fc5b67c-bcc1-11ee-a506-0242ac120002"
+    static let uuidOTANotify  = "3fc5b721-bcc1-11ee-a506-0242ac120002"
+    static let uuidNUS        = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+    static let uuidNUSRX      = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+    static let uuidNUSTX      = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+    static let uuidVendor3    = "02f00000-0000-0000-0000-00000000fe00"
+
+    enum Cmd: UInt8 {
+        case box  = 0x90
+        case ota  = 0x72
+        case dial = 0xFE
+    }
+
+    enum OtaState: String {
+        case idle        = "IDLE"
+        case enteringOTA = "ENTERING_OTA"
+        case flashing    = "FLASHING"
+        case rebooting   = "REBOOTING"
+        case verifying   = "VERIFYING"
+        case recovering  = "RECOVERING"
+    }
+
+    /// 状态页（开关镜像）应答长度：'XT' + page + pages + ver + rsv + 12 字节数据
+    static let swRespLen  = 18
+    static let swPageData = 12
+    static let swPages    = 4
+    static let swPagesMax = 8
+    static let swImageLen = 48
+    static let swProtoVer = 3
+    static let swPageTag0: UInt8 = 0x58   // 'X'
+    static let swPageTag1: UInt8 = 0x54   // 'T'
+    static let swMagic: UInt32   = 0x5854_3430   // "XT40"
+
+    /// 协议上限：65535 包 × 256 字节
+    static let maxFirmwareBytes = 16 * 1024 * 1024
+
+    // MARK: 开关位（flags 单字节）
+    static let flag293: UInt8      = 0x01   // 0x293 转向灯变道注入链闸门
+    static let flag3FD: UInt8      = 0x02   // 0x3FD 红绿灯启停
+    static let flagTLSSC: UInt8    = 0x02   //   同上（新版命名的别名）
+    static let flagDND: UInt8      = 0x04   // 0x3C2 免打扰
+    static let flag3FDB38: UInt8   = 0x08   // 0x3FD mux0 b38 绿灯续行（反向位）
+    static let flagHWY: UInt8      = 0x10   // 0x238 高速自动暂停闸门
+    static let flagUSRegions: UInt8 = 0x20  // EAP / 区域层级注入
+    static let flagR79: UInt8      = 0x40   // 召唤解锁（r79 版固件位）
+    static let flagAll: UInt8      = 0x7F
+    static let flagAllR79: UInt8   = 0x7F
+
+    // 授权握手（2026-11-30 起的新版固件）
+    static let authProtoVer: UInt8 = 0x03
+    static let authTypeUID: UInt8    = 0xFE
+    static let authTypeChunk: UInt8  = 0xFD
+    static let authTypeCommit: UInt8 = 0xFC
+    static let capAuth: UInt8      = 0x01
+    static let capLicensed: UInt8  = 0x02
+
+    static let minNewProtoVersion = "MCU_V0.1.17_250422"
+}
+
+// MARK: - 帧
+
+enum XTFrame {
+
+    /// 55 AA | cmd | sub | len(BE16) | payload | chk(=前所有字节和 & 0xFF)
+    static func build(_ cmd: UInt8, _ sub: UInt8, _ payload: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = [0x55, 0xAA, cmd, sub,
+                            UInt8((payload.count >> 8) & 0xFF), UInt8(payload.count & 0xFF)]
+        out.append(contentsOf: payload)
+        out.append(out.reduce(0) { $0 &+ $1 } & 0xFF)
+        return out
+    }
+
+    struct Inspected {
+        let cmd: UInt8
+        let sub: UInt8
+        let len: Int
+        let checksum: UInt8
+        let gateBytes: [UInt8]
+    }
+
+    static func inspect(_ bytes: [UInt8]) -> Inspected? {
+        guard bytes.count >= 7, bytes[0] == 0x55, bytes[1] == 0xAA else { return nil }
+        let len  = Int(bytes[4]) << 8 | Int(bytes[5])
+        guard bytes.count >= 6 + len + 1 else { return nil }
+        let body = Array(bytes[0..<(6 + len)])
+        let sum  = body.reduce(0) { $0 &+ $1 } & 0xFF
+        return Inspected(cmd: bytes[2], sub: bytes[3], len: len,
+                         checksum: sum, gateBytes: Array(bytes[6..<(6 + len)]))
+    }
+
+    /// 危险帧守卫：0x90/0x00 隐道里，只放行授权握手与保存/查询的已知 op 编码。
+    /// 其它门控字节一律视为危险帧（官方原站会拦）。
+    static func isDangerousSaveBox(_ frame: [UInt8]) -> Bool {
+        guard let f = inspect(frame) else { return false }
+        guard f.cmd == XTO.Cmd.box.rawValue, f.sub == 0x00 else { return false }
+        guard f.gateBytes.count >= 6 else { return true }
+        let gate = f.gateBytes[5]
+        let op = gate & 0x1F
+        switch op {
+        case 0x10...0x1C: return false          // 签名分块
+        case 0x1E, 0x1F:  return false          // 提交 / 取 UID
+        default: break
+        }
+        let nib = gate & 0x0F
+        if (gate & 0x20) != 0 && nib <= 0x0F { return false }   // 保存
+        if (gate & 0x30) == 0x30 { return false }               // 查询
+        return true
+    }
+
+    /// 固件表单是否被改过：fmt 为空且未确认过隐道 → 视为改造固件
+    static func fwFormIsModified(fmt: String?, covertConfirmed: Bool) -> Bool {
+        let f = fmt ?? ""
+        if f == "0x82 标准" { return false }
+        let trimmed = f.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return !covertConfirmed }
+        return true
+    }
+
+    /// OTA 期间允许下发的 cmd：只放行 0x72 与 0x90
+    static func otaFrameAllowed(cmd: UInt8?, state: XTO.OtaState) -> Bool {
+        guard state == .flashing || state == .enteringOTA || state == .verifying else { return true }
+        guard let cmd else { return false }
+        return cmd == XTO.Cmd.ota.rawValue || cmd == XTO.Cmd.box.rawValue
+    }
+}
+
+// MARK: - CRC32（官方语义：从 packetLength 起算，前 256 字节不参与）
+
+enum XTCrc32 {
+
+    static let table: [UInt32] = (0..<256).map { i -> UInt32 in
+        var c = UInt32(i)
+        for _ in 0..<8 { c = (c & 1) != 0 ? (0xEDB8_8320 ^ (c >> 1)) : (c >> 1) }
+        return c
+    }
+
+    /// 逐字节：crc = (crc << 8) ^ TBL[((crc >> 8) ^ b) & 0xFF]
+    /// 官方 JS 用的是浮点 t/256 再取整；对 32 位无符号数恒等于 >> 8，这里等价实现。
+    static func step(_ seed: UInt32, _ block: ArraySlice<UInt8>) -> UInt32 {
+        var crc = seed
+        for b in block {
+            let idx = Int((crc >> 8) ^ UInt32(b)) & 0xFF
+            crc = (crc << 8) ^ table[idx]
+        }
+        return crc
+    }
+
+    static func compute(_ bytes: [UInt8], packetLength: Int = 256) -> UInt32 {
+        let pk = max(1, packetLength)
+        var crc: UInt32 = 0
+        var i = pk
+        while i < bytes.count {
+            let end = min(i + pk, bytes.count)
+            crc = step(crc, bytes[i..<end])
+            i += pk
+        }
+        return crc
+    }
+
+    struct Info {
+        let packetLength: Int
+        let totalNumber: Int
+        let totalLength: Int
+        let crcData: UInt32
+    }
+
+    static func info(_ bytes: [UInt8], packetLength: Int = 256) -> Info {
+        let pk = max(1, packetLength)
+        return Info(packetLength: pk,
+                    totalNumber: (bytes.count + pk - 1) / pk,
+                    totalLength: bytes.count,
+                    crcData: compute(bytes, packetLength: pk))
+    }
+}
+
+// MARK: - 开关状态（XTSwitch）
+
+enum XTSwitch {
+
+    struct Page {
+        let ver: Int
+        let page: Int
+        let pages: Int
+        let data: [UInt8]
+    }
+
+    enum DecodeError: LocalizedError {
+        case badLength(Int, Int)
+        case badTag(UInt8, UInt8)
+        case badPages(Int)
+        case badVersion(Int)
+        case badPageIndex(Int, Int)
+        case badReserved(UInt8)
+        case badMagic(UInt32)
+
+        var errorDescription: String? {
+            switch self {
+            case let .badLength(expect, actual):
+                return "页帧长度必须恰好 \(expect) 字节（实际 \(actual)）"
+            case let .badTag(a, b):
+                return String(format: "页帧标记不是 58 54，实际 %02x %02x", a, b)
+            case let .badPages(n):
+                return "总页数应为 1..\(XTO.swPagesMax)（实际 \(n)）"
+            case let .badVersion(v):
+                return "协议版本应为 \(XTO.swProtoVer)（实际 \(v)）"
+            case let .badPageIndex(p, n):
+                return "页码非法 \(p)（共 \(n) 页）"
+            case let .badReserved(v):
+                return String(format: "rsv 保留位必须为 0（实际 0x%02X）", v)
+            case let .badMagic(v):
+                return String(format: "magic 不匹配（0x%08X）", v)
+            }
+        }
+    }
+
+    struct Status {
+        let flags: UInt8
+        let diag: UInt8
+        let diag2: UInt8
+        let ckGood: UInt16
+        let can3fdBus: UInt16
+        let inj293: UInt32
+        let inj3fdSet: UInt32
+        let inj3fdClear: UInt32
+        let inj3fd: UInt32
+        let txFails: UInt32
+        let cnt293Can1: UInt32
+        let cnt293Can2: UInt32
+        let cnt3fdCan1: UInt32
+        let bigEndian: Bool
+        let cnt331Raw: UInt8
+        let cnt331: Int
+        let diagPatched: Bool
+    }
+
+    struct XDVer {
+        let e: Int
+        let q: Int
+        let s: Int
+        let n: Int
+        let d: Int
+        let t: Int?
+        let u: Int
+
+        var fmt: String { "\(e).\(q).\(s).\(n).\(d)" }
+        var str: String { t.map { "\(fmt).\($0).\(u)" } ?? "\(fmt)" }
+    }
+
+    enum V5Kind {
+        case absent
+        case `144_0`
+        case v5
+        case unknown
+    }
+
+    // MARK: 帧构造
+
+    static func buildSet(flags: [UInt8]) -> [UInt8] {
+        XTFrame.build(0x82, 0x01, [flags.first ?? 0])
+    }
+
+    static func buildQuery(page: [UInt8]) -> [UInt8] {
+        XTFrame.build(0x82, 0x02, [page.first ?? 0])
+    }
+
+    static func buildProbeSet(flags: [UInt8]) -> [UInt8] {
+        XTFrame.build(0x82, 0x00, [0x58, 0x54, 0x01, flags.first ?? 0])
+    }
+
+    /// 144/0 隐道保存：最后一字节 = (seat << 6) | 0x20 | (flags & 0x0F)
+    static func buildCovertSave(apTime: [UInt8], apNumber: [UInt8],
+                                driversSeat: [UInt8], flags: [UInt8]) -> [UInt8] {
+        let fl = flags.first ?? 0
+        let seat = driversSeat.first ?? 0
+        let t = apTime.first ?? 1
+        let n = apNumber.first ?? 1
+        let gate = UInt8((Int(seat & 0x03) << 6) | 0x20 | Int(fl & 0x0F))
+        return XTFrame.build(XTO.Cmd.box.rawValue, 0x00,
+                             [0xFF, 0xFF, t, n, UInt8(0xA0) | ((fl >> 4) & 0x0F), gate])
+    }
+
+    static func buildCovertQuery(apTime: [UInt8], apNumber: [UInt8],
+                                 driversSeat: [UInt8], page: [UInt8]) -> [UInt8] {
+        let seat = driversSeat.first ?? 0
+        let pg = page.first ?? 0
+        let t = apTime.first ?? 1
+        let n = apNumber.first ?? 1
+        let gate = UInt8((Int(seat & 0x03) << 6) | 0x30 | Int(pg & 0x03))
+        return XTFrame.build(XTO.Cmd.box.rawValue, 0x00, [0xFF, 0xFF, t, n, 0xFF, gate])
+    }
+
+    // MARK: 解码
+
+    static func decodePage(_ payload: [UInt8]) -> Result<Page, DecodeError> {
+        guard payload.count == XTO.swRespLen else {
+            return .failure(.badLength(XTO.swRespLen, payload.count))
+        }
+        guard payload[0] == XTO.swPageTag0, payload[1] == XTO.swPageTag1 else {
+            return .failure(.badTag(payload[0], payload[1]))
+        }
+        let pages = Int(payload[3])
+        guard pages >= 1, pages <= XTO.swPagesMax else { return .failure(.badPages(pages)) }
+        guard Int(payload[4]) == XTO.swProtoVer else { return .failure(.badVersion(Int(payload[4]))) }
+        let page = Int(payload[2])
+        guard page < pages else { return .failure(.badPageIndex(page, pages)) }
+        let rsv = payload[5]
+        guard rsv == 0x00 || rsv == 0x01 || rsv == 0x03 else { return .failure(.badReserved(rsv)) }
+        return .success(Page(ver: Int(payload[4]), page: page, pages: pages,
+                             data: Array(payload[6..<(6 + XTO.swPageData)])))
+    }
+
+    static func image(from pages: [Page?]) -> [UInt8]? {
+        var seg: [Int: [UInt8]] = [:]
+        var total = 0
+        for pg in pages {
+            guard let pg, pg.data.count == XTO.swPageData else { continue }
+            seg[pg.page] = pg.data
+            total = max(total, pg.pages)
+        }
+        guard total > 0 else { return nil }
+        var img: [UInt8] = []
+        for i in 0..<total {
+            guard let s = seg[i] else { return nil }
+            img.append(contentsOf: s)
+        }
+        return img
+    }
+
+    static func decodeStatus(_ img: [UInt8]) -> Status? {
+        guard img.count >= XTO.swImageLen else { return nil }
+        let le = UInt32(img[0]) | UInt32(img[1]) << 8 | UInt32(img[2]) << 16 | UInt32(img[3]) << 24
+        let be = UInt32(img[3]) | UInt32(img[2]) << 8 | UInt32(img[1]) << 16 | UInt32(img[0]) << 24
+        guard le == XTO.swMagic || be == XTO.swMagic else { return nil }
+        let big = le != XTO.swMagic
+
+        func u16(_ o: Int) -> UInt16 {
+            big ? (UInt16(img[o]) << 8 | UInt16(img[o + 1]))
+                : (UInt16(img[o + 1]) << 8 | UInt16(img[o]))
+        }
+        func u32(_ o: Int) -> UInt32 {
+            big ? (UInt32(img[o]) << 24 | UInt32(img[o + 1]) << 16 | UInt32(img[o + 2]) << 8 | UInt32(img[o + 3]))
+                : (UInt32(img[o + 3]) << 24 | UInt32(img[o + 2]) << 16 | UInt32(img[o + 1]) << 8 | UInt32(img[o]))
+        }
+
+        let cnt331Raw = img.count > 48 ? img[48] : 0
+        let diagPatched = (img[5] & 0x08) != 0
+
+        return Status(flags: img[4],
+                      diag: img[5],
+                      diag2: img[6],
+                      ckGood: u16(8),
+                      can3fdBus: u16(10),
+                      inj293: u32(20),
+                      inj3fdSet: u32(24),
+                      inj3fdClear: u32(28),
+                      inj3fd: u32(24),
+                      txFails: u32(32),
+                      cnt293Can1: u32(36),
+                      cnt293Can2: u32(40),
+                      cnt3fdCan1: u32(44),
+                      bigEndian: big,
+                      cnt331Raw: cnt331Raw,
+                      cnt331: Int(cnt331Raw),
+                      diagPatched: diagPatched)
+    }
+
+    // MARK: 位判定
+
+    static func flagOn(_ flags: UInt8, _ key: String) -> Bool {
+        switch key {
+        case "AP_293":    return flags & XTO.flag293 != 0
+        case "TLSSC_3FD": return flags & XTO.flag3FD != 0
+        case "DND":       return flags & XTO.flagDND != 0
+        case "GOG":       return flags & XTO.flag3FDB38 == 0   // 反向位
+        case "GOG_GATE":  return flags & XTO.flagHWY != 0
+        case "EAP":       return flags & XTO.flagUSRegions != 0
+        case "SUMMON":    return flags & XTO.flagR79 != 0
+        default:          return false
+        }
+    }
+
+    /// 反向位：清 0 表示绿灯续行开
+    static func greenOn(_ flags: UInt8) -> Bool { flags & XTO.flag3FDB38 == 0 }
+
+    // MARK: 版本串
+
+    private static let xdPattern = try! NSRegularExpression(pattern: #"XD[Vv]?([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)(?:\.([0-9]+))?\.([0-9]+)?"#)
+
+    static func parseXD(_ s: String) -> XDVer? {
+        let range = NSRange(s.startIndex..<s.endIndex, in: s)
+        guard let m = xdPattern.firstMatch(in: s, range: range) else { return nil }
+        func g(_ i: Int) -> Int? {
+            guard i < m.numberOfRanges, let r = Range(m.range(at: i), in: s) else { return nil }
+            return Int(s[r])
+        }
+        guard let e = g(1), let q = g(2), let st = g(3), let n = g(4), let d = g(5) else { return nil }
+        return XDVer(e: e, q: q, s: st, n: n, d: d, t: g(6), u: g(7) ?? 0)
+    }
+
+    static func xdFromBytes(_ bytes: [UInt8]) -> XDVer? {
+        guard let text = String(bytes: bytes, encoding: .ascii) else { return nil }
+        return parseXD(text)
+    }
+
+    static func classifyV5(_ bytes: [UInt8]) -> V5Kind {
+        if bytes.isEmpty { return .absent }
+        if bytes.count >= 6, bytes[0] == 0xFF, bytes[1] == 0xFF { return .`144_0` }
+        if bytes.contains(0x58), bytes.contains(0x54) { return .v5 }
+        return .unknown
+    }
+
+    static func isVr3b(_ v: String) -> Bool {
+        let body = v.replacingOccurrences(of: "MCU_V", with: "")
+            .split(separator: "_").first.map(String.init)?.uppercased() ?? ""
+        return body.contains("R3B") || body.contains("R3C") || body.contains("R3D")
+    }
+
+    static func isVr4(_ v: String) -> Bool {
+        let body = v.replacingOccurrences(of: "MCU_V", with: "")
+            .split(separator: "_").first.map(String.init)?.uppercased() ?? ""
+        return body.contains("R4")
+    }
+}
+
+// MARK: - OTA
+
+enum XTOTA {
+
+    static func beBytes(_ n: Int, _ width: Int) -> [UInt8] {
+        let v = UInt32(truncatingIfNeeded: n)
+        return (0..<width).reversed().map { UInt8((v >> (8 * $0)) & 0xFF) }
+    }
+
+    static func versionFrame(type: [UInt8]) -> [UInt8] {
+        XTFrame.build(XTO.Cmd.ota.rawValue, 0x00, [type.first ?? 0])
+    }
+
+    static func infoFrame(type: [UInt8], info: XTCrc32.Info) -> [UInt8] {
+        var p: [UInt8] = [type.first ?? 0]
+        p += beBytes(info.packetLength, 2)
+        p += beBytes(info.totalNumber, 2)
+        p += beBytes(info.totalLength, 4)
+        p += beBytes(Int(info.crcData), 4)
+        return XTFrame.build(XTO.Cmd.ota.rawValue, 0x02, p)
+    }
+
+    static func dataFrame(type: [UInt8], seq: Int, chunk: [UInt8]) -> [UInt8] {
+        var p: [UInt8] = [type.first ?? 0]
+        p += beBytes(chunk.count, 2)
+        p += beBytes(seq, 2)
+        p += chunk
+        return XTFrame.build(XTO.Cmd.ota.rawValue, 0x03, p)
+    }
+
+    static func resultFrame() -> [UInt8] {
+        XTFrame.build(XTO.Cmd.ota.rawValue, 0x04, [])
+    }
+
+    static func resultMeaning(_ status: UInt8) -> String {
+        switch status {
+        case 2: return "升级失败"
+        case 3: return "升级超时"
+        case 0, 1: return "升级成功"
+        default: return String(format: "未知状态 0x%02x", status)
+        }
+    }
+}
+
+// MARK: - 收流分帧
+
+final class XTRxDemux {
+    private var buf: [UInt8] = []
+    private let maxBuffer = 8192
+
+    func reset() { buf.removeAll(keepingCapacity: true) }
+
+    /// 按 55 AA 切帧，处理分包 / 粘包
+    func feed(_ bytes: [UInt8]) -> [[UInt8]] {
+        buf.append(contentsOf: bytes)
+        var out: [[UInt8]] = []
+        while true {
+            while buf.count >= 2 && !(buf[0] == 0x55 && buf[1] == 0xAA) {
+                buf.removeFirst()
+            }
+            if buf.count < 7 { break }
+            let len = Int(buf[4]) << 8 | Int(buf[5])
+            let total = 6 + len + 1
+            if buf.count < total { break }
+            out.append(Array(buf[0..<total]))
+            buf.removeFirst(total)
+        }
+        if buf.count > maxBuffer { buf.removeFirst(buf.count - maxBuffer) }
+        return out
+    }
+
+    /// 从缓冲里找第一条 cmd/sub 匹配的 payload
+    func payload(cmd: UInt8, sub: UInt8) -> [UInt8]? {
+        var i = 0
+        while i + 7 <= buf.count {
+            guard buf[i] == 0x55, buf[i + 1] == 0xAA else { i += 1; continue }
+            let len = Int(buf[i + 4]) << 8 | Int(buf[i + 5])
+            guard i + 6 + len + 1 <= buf.count else { return nil }
+            if buf[i + 2] == cmd, buf[i + 3] == sub {
+                return Array(buf[(i + 6)..<(i + 6 + len)])
+            }
+            i += 6 + len + 1
+        }
+        return nil
+    }
+}
