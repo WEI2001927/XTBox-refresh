@@ -70,5 +70,7 @@
 			</dict>
 		</dict>
 	</array>
+	<key>UIApplicationExitsOnSuspend</key>
+	<false/>
 </dict>
 </plist>
