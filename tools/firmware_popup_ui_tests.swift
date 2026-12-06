@@ -118,8 +118,9 @@ final class FirmwarePopupUITests: XCTestCase {
         }
         try open("preflight", suffix: "changed-firmware")
         if variant == "default" {
-            XCTAssertLessThan(popup("preflight").frame.height, longPreflightHeight - 8,
-                              "Shorter firmware notes must shrink the preflight drawer")
+            try require("Shorter firmware notes must shrink the preflight drawer after measurement settles") {
+                self.popup("preflight").frame.height < longPreflightHeight - 8
+            }
         }
         try verifyMergedNotes(firmwareID: secondFirmwareID, prefix: secondNote,
                               suffix: secondNote, screenshotSuffix: "-changed-firmware")
@@ -197,7 +198,9 @@ final class FirmwarePopupUITests: XCTestCase {
             return warning.exists && warning.isHittable
         }
         assertNoStandaloneNotes()
-        capture("preflight-with-notes\(screenshotSuffix)")
+        if !screenshotSuffix.contains("reopened") {
+            capture("preflight-with-notes\(screenshotSuffix)")
+        }
     }
 
     private func verifyFixedFirmwareArea() throws {
@@ -303,8 +306,19 @@ final class FirmwarePopupUITests: XCTestCase {
         for other in ["selection", "preflight", "options"] where other != key {
             XCTAssertFalse(popup(other).exists, "Only one firmware panel may be open")
         }
+        try require("Presented drawer hides background operation controls from accessibility") {
+            !self.app.buttons["选择固件文件（.bin）"].exists
+                && !self.app.buttons["解除写通道锁定"].exists
+                && ["preflight", "options"].allSatisfy { entry in
+                    let buttons = self.app.buttons.matching(identifier: "firmware.trigger.\(entry)")
+                    return buttons.count == (entry == key ? 1 : 0)
+                }
+        }
         assertNoStandaloneNotes()
-        capture("\(key)-\(suffix)")
+        // Keep distinct evidence states; failure teardown still captures every failure.
+        if suffix == "open" || suffix == "changed-firmware" {
+            capture("\(key)-\(suffix)")
+        }
     }
 
     private func close(_ key: String) throws {

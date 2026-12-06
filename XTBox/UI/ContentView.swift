@@ -1053,6 +1053,9 @@ struct ContentView: View {
     /// 预检到解除写通道锁定固定排布；抽屉覆盖正文，不添加滚动余量或移动入口。
     private var fwFixedArea: some View {
         fwLowerBlock
+            // 为正文建立明确的无障碍隐藏边界，避免原入口与收起代理同时暴露。
+            .accessibilityElement(children: .contain)
+            .accessibilityHidden(fwPresentedPopup != nil)
             // 吸收页面剩余高度，操作区保持顶对齐，常显提醒落在卡片底部。
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.bottom, 4)
@@ -1060,7 +1063,6 @@ struct ContentView: View {
                 anchors[.viewport] = anchor
             }
             .allowsHitTesting(fwPresentedPopup == nil)
-            .accessibilityHidden(fwPresentedPopup != nil)
     }
 
     private func toggleFwPopup(_ popup: FirmwarePopup) {

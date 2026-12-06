@@ -5,6 +5,10 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-15
@@ -14,30 +18,16 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Show toolchain
+        id: toolchain
         run: |
+          set -euo pipefail
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+          fingerprint="$( { xcodebuild -version; xcode-select -p; xcrun --sdk iphoneos --show-sdk-version; xcrun --sdk iphonesimulator --show-sdk-version; uname -m; } | shasum -a 256 | awk '{print $1}')"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: List project (diagnostics)
         run: xcodebuild -list -project XTBox.xcodeproj
-
-      - name: Regression test actual switch engine and BLE queue
-        run: |
-          set -euo pipefail
-          mkdir -p check/regressions
-          xcrun swiftc -swift-version 5 -parse-as-library \
-            XTBox/Core/XTBoxCore.swift \
-            XTBox/Core/XTFirmwareCatalog.swift \
-            XTBox/Core/XTBoxEngine.swift \
-            tools/switch_sync_regression.swift \
-            -o check/regressions/switch-sync
-          check/regressions/switch-sync
-          xcrun swiftc -swift-version 5 -parse-as-library \
-            XTBox/Core/XTBoxCore.swift \
-            XTBox/Core/XTBoxBLE.swift \
-            tools/ble_reply_regression.swift \
-            -o check/regressions/ble-reply
-          check/regressions/ble-reply
 
       - name: Prepare iPhone 13 Pro Max simulator
         timeout-minutes: 10
@@ -79,17 +69,71 @@ jobs:
           print("Firmware UI simulator: iPhone 13 Pro Max / " + runtime["name"] + " / " + udid, flush=True)
           if state != "Booted":
               subprocess.run(["xcrun", "simctl", "boot", udid], check=True)
-          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True)
+          # Request boot now; wait only after compilation so both run concurrently.
+          print("Simulator boot requested; compiling before waiting for readiness", flush=True)
           PY
+
+      - name: Restore compiler module cache
+        uses: actions/cache@v4
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
+        with:
+          path: |
+            build-ui/ModuleCache.noindex
+            build-ui/SDKStatCaches.noindex
+            build/ModuleCache.noindex
+            build/SDKStatCaches.noindex
+          key: ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-
+
+      - name: Regression test actual switch engine and BLE queue
+        run: |
+          set -euo pipefail
+          mkdir -p check/regressions
+          xcrun swiftc -swift-version 5 -parse-as-library \
+            XTBox/Core/XTBoxCore.swift \
+            XTBox/Core/XTFirmwareCatalog.swift \
+            XTBox/Core/XTBoxEngine.swift \
+            tools/switch_sync_regression.swift \
+            -o check/regressions/switch-sync
+          check/regressions/switch-sync
+          xcrun swiftc -swift-version 5 -parse-as-library \
+            XTBox/Core/XTBoxCore.swift \
+            XTBox/Core/XTBoxBLE.swift \
+            tools/ble_reply_regression.swift \
+            -o check/regressions/ble-reply
+          check/regressions/ble-reply
+
+      - name: Compile UI regression app
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing \
+            -project XTBox.xcodeproj \
+            -scheme XTBox \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=${FIRMWARE_UI_SIMULATOR_UDID:?}" \
+            -derivedDataPath build-ui \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | tee check/firmware-ui-build.log
 
       - name: UI regression test firmware popups
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          xcodebuild test \
+          xcrun simctl bootstatus "${FIRMWARE_UI_SIMULATOR_UDID:?}" -b
+          xcodebuild test-without-building \
             -project XTBox.xcodeproj \
             -scheme XTBox \
-            -configuration Release \
+            -configuration Debug \
             -sdk iphonesimulator \
             -destination "platform=iOS Simulator,id=${FIRMWARE_UI_SIMULATOR_UDID:?}" \
             -derivedDataPath build-ui \
@@ -126,6 +170,7 @@ jobs:
             check/firmware-ui.xcresult
             check/ui-attachments/
             check/firmware-ui-screenshots/
+            check/firmware-ui-build.log
             check/firmware-ui-test.log
             check/firmware-ui-simulator.json
           if-no-files-found: warn
