@@ -70,7 +70,22 @@ private struct ScaledAppFont: ViewModifier {
     }
 }
 
+private struct ContentHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 private extension View {
+    func onContentHeightChange(_ perform: @escaping (CGFloat) -> Void) -> some View {
+        background(GeometryReader { geometry in
+            Color.clear.preference(key: ContentHeightPreferenceKey.self, value: geometry.size.height)
+        })
+        .onPreferenceChange(ContentHeightPreferenceKey.self, perform: perform)
+    }
+
     func appFont(_ size: CGFloat, weight: Font.Weight = .regular,
                  design: Font.Design = .default) -> some View {
         modifier(ScaledAppFont(size: size, weight: weight, design: design))
@@ -381,12 +396,16 @@ struct ContentView: View {
     @State private var shareURL: URL?
     @State private var noteExpanded = false
     @State private var fwDrawerOpen = false
+    @State private var preflightExpanded = false
+    @State private var flashOptionsExpanded = false
     @State private var flashAgree = false
     @State private var localFirmware: [URL] = []
     @State private var diagnosticsOpen = false
     @State private var followLog = true
     @State private var preflightCache: [String: FwPreflight] = [:]
-    @ScaledMetric(relativeTo: .body) private var connectionCardHeight: CGFloat = 268
+    @State private var linkContentHeight: CGFloat = 0
+    @State private var firmwareContentHeight: CGFloat = 0
+    @State private var firmwareListContentHeight: CGFloat = 0
 
     init(initialTab: DockTab = .link) {
         _tab = State(initialValue: initialTab)
@@ -571,52 +590,66 @@ struct ContentView: View {
 
     private var linkSection: some View {
         GeometryReader { geometry in
-            VStack(spacing: 12) {
-                Card(title: "连接盒子", badge: ble.state.text, fillsHeight: true) {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(linkHint)
-                                .appFont(13)
-                                .foregroundStyle(linkHintWarn ? Theme.note : Theme.dim)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            if ble.state == .ready {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    row("设备", ble.deviceName.isEmpty ? "—" : ble.deviceName)
-                                    row("MCU 版本", ble.firmwareVersion.isEmpty ? "—" : ble.firmwareVersion)
-                                }
-                            }
-
-                            Button { ble.startScan() } label: {
-                                HStack(spacing: 8) {
-                                    if connectionBusy { ProgressView().tint(Theme.dim) }
-                                    Text(connectionBusy ? ble.state.text : "选择盒子并连接")
-                                }
-                            }
-                            .buttonStyle(PrimaryButtonStyle())
-                            .disabled(connectionBusy || ble.state == .ready || otaBusy)
-
-                            HStack(spacing: 8) {
-                                Button(connectionBusy ? "取消连接" : "断开") { ble.disconnect() }
-                                    .buttonStyle(SecondaryButtonStyle())
-                                    .disabled((ble.state != .ready && !connectionBusy) || otaBusy)
-                                Button(engine.isReading ? "正在刷新…" : "刷新状态") {
-                                    Task { await engine.readState() }
-                                }
-                                .buttonStyle(SecondaryButtonStyle())
-                                .disabled(ble.state != .ready || deviceOperationBusy || otaBusy)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, 4)
+            Group {
+                if linkContentHeight > geometry.size.height + 0.5 {
+                    // 仅在横屏、小屏或大字号溢出时整组滚动；须知本身没有滚动窗口。
+                    ScrollView(.vertical, showsIndicators: false) {
+                        linkCards
                     }
-                    .frame(minHeight: 0, maxHeight: .infinity)
+                } else {
+                    linkCards
                 }
-                .frame(height: min(connectionCardHeight, geometry.size.height * 0.48))
-
-                safetyCard
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+        }
+    }
+
+    /// 两张卡按内容紧凑排版，把连接操作省下的空间留给完整须知。
+    private var linkCards: some View {
+        VStack(spacing: 10) {
+            Card(title: "连接盒子", badge: ble.state.text) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(linkHint)
+                        .appFont(13)
+                        .foregroundStyle(linkHintWarn ? Theme.note : Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if ble.state == .ready {
+                        VStack(alignment: .leading, spacing: 4) {
+                            row("设备", ble.deviceName.isEmpty ? "—" : ble.deviceName)
+                            row("MCU 版本", ble.firmwareVersion.isEmpty ? "—" : ble.firmwareVersion)
+                        }
+                    }
+
+                    Button { ble.startScan() } label: {
+                        HStack(spacing: 8) {
+                            if connectionBusy { ProgressView().tint(Theme.dim) }
+                            Text(connectionBusy ? ble.state.text : "选择盒子并连接")
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(connectionBusy || ble.state == .ready || otaBusy)
+
+                    HStack(spacing: 8) {
+                        Button(connectionBusy ? "取消连接" : "断开") { ble.disconnect() }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .disabled((ble.state != .ready && !connectionBusy) || otaBusy)
+                        Button(engine.isReading ? "正在刷新…" : "刷新状态") {
+                            Task { await engine.readState() }
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(ble.state != .ready || deviceOperationBusy || otaBusy)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            safetyCard
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
+        .onContentHeightChange { height in
+            if abs(linkContentHeight - height) > 0.5 { linkContentHeight = height }
         }
     }
 
@@ -627,10 +660,10 @@ struct ContentView: View {
         Text(text)
             .appFont(13)
             .foregroundStyle(Theme.note)
-            .lineSpacing(4)
+            .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            .padding(10)
             .background(Theme.card2.opacity(0.72))
             .overlay(
                 RoundedRectangle(cornerRadius: 10).stroke(Theme.noteLine, lineWidth: 1)
@@ -639,9 +672,8 @@ struct ContentView: View {
     }
 
     private var safetyCard: some View {
-        Card(title: "实车测试安全须知", badge: "先读再试", fillsHeight: true) {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 10) {
+        Card(title: "实车测试安全须知", badge: "先读再试") {
+            VStack(alignment: .leading, spacing: 8) {
                 safetyBox("测试前必做： ① 车辆停稳、挂 P 档、空载；② 选封闭场地或空旷路段，不要在公共道路或车流密集处测试；③ 车上不要坐人（尤其不要坐后排）；④ 先确认原厂功能与仪表显示一切正常，再逐项开启。")
 
                 safetyBox("测试中： ① 一次只开一个功能，确认表现正常再开下一个，不要同时叠加多个改动；② 行车中禁止操作手机、禁止刷写固件，需要操作请先停车；③ 任何一步出现异常（仪表报警、异响、动力异常、功能误触发），立即停止测试，关闭对应开关并回退固件。")
@@ -652,10 +684,7 @@ struct ContentView: View {
                     .appFont(12)
                     .foregroundStyle(Theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.bottom, 4)
             }
-            .frame(minHeight: 0, maxHeight: .infinity)
         }
     }
 
@@ -916,12 +945,11 @@ struct ContentView: View {
     }
 
     private var firmwareSection: some View {
-        Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
+        Card(title: "选择固件与刷写", badge: otaStatusText) {
             VStack(alignment: .leading, spacing: 10) {
                 fwSelectRow
                 fwScrollArea
             }
-            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -932,25 +960,25 @@ struct ContentView: View {
             ScrollView(.vertical, showsIndicators: true) {
                 fwLowerBlock
                     .padding(.bottom, 4)
+                    .onContentHeightChange { height in
+                        if abs(firmwareContentHeight - height) > 0.5 { firmwareContentHeight = height }
+                    }
             }
             .frame(minHeight: 0, maxHeight: .infinity)
             .allowsHitTesting(!fwDrawerOpen)
             .accessibilityHidden(fwDrawerOpen)
 
-            // 抽屉和滚动区同格：整块换成固件列表，位置不动、必定能点，
-            // 也不会有「浮层超出可视区被裁掉」的问题。
+            // 只显示有边界的列表浮层，底色止于面板，不再铺满下方页面。
             if fwDrawerOpen {
                 GeometryReader { geometry in
                     fwDrawerPanel
-                        .frame(height: min(AppLayout.firmwareListHeight, geometry.size.height))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .background(Theme.card)
-                        .contentShape(Rectangle())
+                        .frame(maxHeight: min(AppLayout.firmwareListHeight, geometry.size.height))
+                        .frame(maxWidth: .infinity, alignment: .top)
                 }
                 .zIndex(1)
             }
         }
-        .frame(maxHeight: .infinity)
+        .frame(minHeight: 0, maxHeight: firmwareContentHeight > 0 ? firmwareContentHeight : .infinity)
     }
 
     /// 对齐镜像站的 `<select>`：一行显示当前固件 + 预检结论，点开是抽屉
@@ -1003,25 +1031,12 @@ struct ContentView: View {
         .accessibilityHint(fwDrawerOpen ? "点按收起固件列表" : "点按展开内置固件和本机文件")
     }
 
-    /// 预检 / 说明 / 刷写：抽屉展开时浮层盖住这一整块，页面布局零位移
-    private var fwLowerBlock: some View {
+    /// 自动预检持续生效，抽屉只折叠详细数据，结论保持可见。
+    private var fwPreflightSection: some View {
         let sel = engine.selectedFirmware
         let pf = sel.map { preflight($0) } ?? FwPreflight()
-        return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text("预检")
-                        .appFont(12, weight: .semibold)
-                        .foregroundStyle(Theme.accent2)
-                    Text(sel == nil ? "选一个固件就自动算，离线可用"
-                                    : (pf.ok ? "结构预检通过，请核对车辆与固件适配" : "有一项不对 —— 先别刷"))
-                        .appFont(12)
-                        .foregroundStyle(sel == nil || pf.ok ? Theme.dim : Theme.err)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-
+        return DisclosureGroup(isExpanded: $preflightExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
                 if let fw = sel {
                     VStack(alignment: .leading, spacing: 4) {
                         fwKV("文件名", fw.url?.lastPathComponent ?? fw.label, ok: nil)
@@ -1032,9 +1047,6 @@ struct ContentView: View {
                         fwKV("向量表", pf.vectorText, ok: pf.vectorOK)
                         fwKV("版本串", pf.verText, ok: nil)
                     }
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.35)))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
                 } else if !engine.bundledFirmware.isEmpty {
                     Text("包内 \(engine.bundledFirmware.count) 个固件随 App 带走，不连盒子也能算出 CRC32 / 头长字段 / md5t。")
                         .appFont(12)
@@ -1042,6 +1054,33 @@ struct ContentView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .padding(.top, 8)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("预检")
+                    .appFont(13, weight: .semibold)
+                    .foregroundStyle(Theme.text)
+                Label(sel == nil ? "选一个固件就自动算，离线可用"
+                                 : (pf.ok ? "结构预检通过，请核对车辆与固件适配" : "\(pf.verdict)，先别刷；展开查看详情"),
+                      systemImage: sel == nil ? "info.circle" : (pf.ok ? "checkmark.circle" : "exclamationmark.triangle"))
+                    .appFont(12)
+                    .foregroundStyle(sel == nil || pf.ok ? Theme.dim : Theme.err)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .accentColor(Theme.accent2)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.35)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: preflightExpanded)
+    }
+
+    /// 预检 / 说明 / 刷写：固件列表局部覆盖在顶部，打开列表不推动下方布局。
+    private var fwLowerBlock: some View {
+        let sel = engine.selectedFirmware
+        return VStack(alignment: .leading, spacing: 12) {
+            fwPreflightSection
 
             if let fw = sel, !fw.note.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -1072,7 +1111,40 @@ struct ContentView: View {
         }
     }
 
-    /// 刷写：参数（每包重试 / 包间延时）+ 风险勾选 + 开始刷写，对齐镜像站「4 · 刷写」
+    /// 高级参数默认收起，当前值始终显示；折叠不重置已经设置的值。
+    private var fwOptionsSection: some View {
+        DisclosureGroup(isExpanded: $flashOptionsExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                fwStepRow("每包重试", value: $engine.flashRetries, range: 1...20, unit: " 次")
+                    .disabled(otaBusy)
+                fwStepRow("包间延时", value: $engine.flashGapMs, range: 0...500, unit: " ms")
+                    .disabled(otaBusy)
+                Text("丢包频繁就把「包间延时」调到 10–20ms；重试次数越大越耐丢包，代价是失败时等得久。")
+                    .appFont(12)
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 8)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("刷写参数")
+                    .appFont(13, weight: .semibold)
+                    .foregroundStyle(Theme.text)
+                Text("每包重试 \(engine.flashRetries) 次 · 包间延时 \(engine.flashGapMs) ms")
+                    .appFont(12, design: .monospaced)
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .accentColor(Theme.accent2)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.35)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: flashOptionsExpanded)
+    }
+
+    /// 刷写：参数抽屉 + 风险勾选 + 开始刷写，对齐镜像站「4 · 刷写」。
     private var fwFlashBlock: some View {
         let sel = engine.selectedFirmware
         let pfOk = sel.map { preflight($0).ok } ?? false
@@ -1082,14 +1154,7 @@ struct ContentView: View {
                 .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
                 .fixedSize(horizontal: false, vertical: true)
 
-            fwStepRow("每包重试", value: $engine.flashRetries, range: 1...20, unit: " 次")
-                .disabled(otaBusy)
-            fwStepRow("包间延时", value: $engine.flashGapMs, range: 0...500, unit: " ms")
-                .disabled(otaBusy)
-            Text("丢包频繁就把「包间延时」调到 10–20ms；重试次数越大越耐丢包，代价是失败时等得久。")
-                .appFont(12)
-                .foregroundStyle(Theme.dim)
-                .fixedSize(horizontal: false, vertical: true)
+            fwOptionsSection
 
             if otaBusy {
                 ProgressView(value: engine.otaProgress)
@@ -1272,13 +1337,16 @@ struct ContentView: View {
                         .padding(.vertical, 6)
                 }
                 .padding(10)
+                .onContentHeightChange { height in
+                    if abs(firmwareListContentHeight - height) > 0.5 { firmwareListContentHeight = height }
+                }
             }
-            .frame(minHeight: 0, maxHeight: .infinity)
+            .frame(minHeight: 0, maxHeight: firmwareListContentHeight > 0 ? firmwareListContentHeight : .infinity)
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.55)))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, alignment: .top)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.lineSoft, lineWidth: 1))
         .transition(.opacity)
