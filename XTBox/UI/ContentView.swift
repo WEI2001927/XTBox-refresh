@@ -378,6 +378,17 @@ private struct FirmwareControlStyle: ButtonStyle {
     }
 }
 
+/// 固定原生控件自身的尺寸，避免 SwiftUI 只把 32 pt 控件居中放进 44 pt 外框。
+private final class FirmwareSegmentedControl: UISegmentedControl {
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: super.intrinsicContentSize.width, height: 44)
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        CGSize(width: super.sizeThatFits(size).width, height: 44)
+    }
+}
+
 /// 原生分段控件直接占满 44 pt 高度，避免 SwiftUI Picker 外框与实际命中区不同。
 private struct FirmwareModeControl: UIViewRepresentable {
     @Binding var selection: String
@@ -395,7 +406,7 @@ private struct FirmwareModeControl: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UISegmentedControl {
-        let control = UISegmentedControl(items: titles)
+        let control = FirmwareSegmentedControl(items: titles)
         control.apportionsSegmentWidthsByContent = false
         control.accessibilityIdentifier = "firmware.mode"
         control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
@@ -1179,7 +1190,6 @@ struct ContentView: View {
                 transaction.disablesAnimations = true
             }
         }
-        .accessibilityIdentifier("firmware.page")
     }
 
     private func fwSelectRow(compact: Bool) -> some View {
