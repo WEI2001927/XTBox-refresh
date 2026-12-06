@@ -1370,17 +1370,23 @@ struct ContentView: View {
 
     private func fwStepRow(_ title: String, value: Binding<Int>, range: ClosedRange<Int>,
                            unit: String, key: String) -> some View {
-        Stepper(value: value, in: range) {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.subheadline).foregroundStyle(FirmwareInk.secondary)
                 Text("\(value.wrappedValue)\(unit)")
                     .font(.subheadline.monospacedDigit().weight(.semibold))
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Stepper(title, value: value, in: range)
+                .labelsHidden()
+                .fixedSize()
+                .disabled(otaBusy)
+                .accessibilityLabel(title)
+                .accessibilityValue("\(value.wrappedValue)\(unit)")
+                .accessibilityIdentifier("firmware.stepper.\(key)")
         }
         .frame(minHeight: 60)
-        .disabled(otaBusy)
-        .accessibilityIdentifier("firmware.stepper.\(key)")
-        .accessibilityValue("\(value.wrappedValue)\(unit)")
     }
 
     private func fwActionBar(compact: Bool) -> some View {
