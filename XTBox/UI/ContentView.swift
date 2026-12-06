@@ -423,7 +423,6 @@ struct ContentView: View {
     }
 
     @State private var fwPopup: FirmwarePopup?
-    /// 只在面板实际呈现后互锁正文，避免几何暂未就绪时把入口锁死。
     @State private var flashAgree = false
     @State private var localFirmware: [URL] = []
     @State private var diagnosticsOpen = false
@@ -978,10 +977,11 @@ struct ContentView: View {
     }
 
     private var firmwareSection: some View {
-        Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
+        let activePopup = fwPopup
+        return Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
             VStack(alignment: .leading, spacing: 10) {
                 fwSelectRow
-                fwFixedArea
+                fwFixedArea(isPopupPresented: activePopup != nil)
 
                 // 提醒保留完整高度；上方操作区固定排布。
                 Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
@@ -998,7 +998,7 @@ struct ContentView: View {
         // 放在 Card 的裁剪之外；下边界停在常显提醒上方。
         .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
             GeometryReader { geometry in
-                if let popup = fwPopup,
+                if let popup = activePopup,
                    let trigger = anchors[.trigger(popup)],
                    let viewport = anchors[.viewport],
                    let reminder = anchors[.reminder] {
@@ -1046,18 +1046,19 @@ struct ContentView: View {
     }
 
     /// 预检到解除写通道锁定固定排布；抽屉覆盖正文，不添加滚动余量或移动入口。
-    private var fwFixedArea: some View {
+    private func fwFixedArea(isPopupPresented: Bool) -> some View {
         fwLowerBlock
             // 为正文建立明确的无障碍隐藏边界，避免原入口与收起代理同时暴露。
-            .accessibilityElement(children: .contain)
-            .accessibilityHidden(fwPopup != nil)
+            .accessibilityElement(children: isPopupPresented ? .ignore : .contain)
+            .accessibilityIdentifier(isPopupPresented ? "firmware.fixed-area.suspended" : "firmware.fixed-area.ready")
+            .accessibilityHidden(isPopupPresented)
             // 吸收页面剩余高度，操作区保持顶对齐，常显提醒落在卡片底部。
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.bottom, 4)
             .transformAnchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) { anchors, anchor in
                 anchors[.viewport] = anchor
             }
-            .allowsHitTesting(fwPopup == nil)
+            .allowsHitTesting(!isPopupPresented)
     }
 
     private func toggleFwPopup(_ popup: FirmwarePopup) {
@@ -1215,6 +1216,7 @@ struct ContentView: View {
             }
                 .buttonStyle(SecondaryButtonStyle())
                 .disabled(otaBusy)
+                .accessibilityIdentifier(fwPopup == nil ? "firmware.operation.import.ready" : "firmware.operation.import.suspended")
                 .accessibilityHidden(fwPopup != nil)
 
             Divider().overlay(Theme.lineSoft)
