@@ -396,10 +396,20 @@ struct ContentView: View {
     @State private var showImportError = false
     @State private var importErrorMessage = ""
     @State private var shareURL: URL?
-    @State private var noteExpanded = false
-    @State private var fwDrawerOpen = false
-    @State private var preflightExpanded = false
-    @State private var flashOptionsExpanded = false
+    private enum FirmwarePopup: Hashable {
+        case selection, preflight, options, notes
+
+        var title: String {
+            switch self {
+            case .selection: return "选择固件"
+            case .preflight: return "预检"
+            case .options: return "刷写参数"
+            case .notes: return "完整说明"
+            }
+        }
+    }
+
+    @State private var fwPopup: FirmwarePopup?
     @State private var flashAgree = false
     @State private var localFirmware: [URL] = []
     @State private var diagnosticsOpen = false
@@ -407,7 +417,7 @@ struct ContentView: View {
     @State private var preflightCache: [String: FwPreflight] = [:]
     @State private var linkContentHeight: CGFloat = 0
     @State private var firmwareContentHeight: CGFloat = 0
-    @State private var firmwareListContentHeight: CGFloat = 0
+    @State private var firmwarePopupContentHeights: [FirmwarePopup: CGFloat] = [:]
 
     init(initialTab: DockTab = .link) {
         _tab = State(initialValue: initialTab)
@@ -464,7 +474,7 @@ struct ContentView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { dock }
         .background(Theme.bg.ignoresSafeArea())
-        .onChange(of: tab) { _ in fwDrawerOpen = false }
+        .onChange(of: tab) { _ in fwPopup = nil }
         .onAppear {
             engine.ble = ble
             engine.loadBundledFirmware()
@@ -476,7 +486,7 @@ struct ContentView: View {
         }
         .onChange(of: engine.selectedFirmware) { fw in
             flashAgree = false
-            noteExpanded = false
+            fwPopup = nil
             if let fw { cachePreflight(fw) }
         }
         // 用「导入模式」的选择器：选中即复制进沙盒，不依赖就地打开
@@ -967,11 +977,11 @@ struct ContentView: View {
         }
     }
 
-    /// 选择器和底部提醒留在滚动区外；预检 / 说明 / 刷写占用中间剩余空间。
-    /// 按自然高度测量内容，换固件时重建滚动区，避免沿用上一份的滚动位置。
+    /// 选择器和底部提醒留在滚动区外；详情共用一个有边界的局部弹窗。
+    /// 隐藏滚动条但保留溢出滚动，换固件时回到内容顶部。
     private var fwScrollArea: some View {
         ZStack(alignment: .top) {
-            ScrollView(.vertical, showsIndicators: true) {
+            ScrollView(.vertical, showsIndicators: false) {
                 fwLowerBlock
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -982,15 +992,26 @@ struct ContentView: View {
             }
             .frame(minHeight: 0, maxHeight: .infinity)
             .id(engine.selectedFirmware?.id)
-            .allowsHitTesting(!fwDrawerOpen)
-            .accessibilityHidden(fwDrawerOpen)
+            .allowsHitTesting(fwPopup == nil)
+            .accessibilityHidden(fwPopup != nil)
 
-            // 只显示有边界的列表浮层，底色止于面板，不再铺满下方页面。
-            if fwDrawerOpen {
+            if let popup = fwPopup {
                 GeometryReader { geometry in
-                    fwDrawerPanel
-                        .frame(maxHeight: min(AppLayout.firmwareListHeight, geometry.size.height))
-                        .frame(maxWidth: .infinity, alignment: .top)
+                    fwPopupPanel(popup) {
+                        switch popup {
+                        case .selection: fwSelectionContent
+                        case .preflight: fwPreflightDetails
+                        case .options: fwOptionsDetails
+                        case .notes:
+                            Text(engine.selectedFirmware?.note ?? "暂无固件说明")
+                                .appFont(12)
+                                .foregroundStyle(Theme.textBody)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .id(popup)
+                    .frame(maxHeight: min(AppLayout.firmwareListHeight, geometry.size.height))
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
                 .zIndex(1)
             }
@@ -998,13 +1019,23 @@ struct ContentView: View {
         .frame(minHeight: 0, maxHeight: firmwareContentHeight > 0 ? firmwareContentHeight : .infinity)
     }
 
-    /// 对齐镜像站的 `<select>`：一行显示当前固件 + 预检结论，点开是抽屉
+    private func toggleFwPopup(_ popup: FirmwarePopup) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+            fwPopup = fwPopup == popup ? nil : popup
+        }
+    }
+
+    private func closeFwPopup() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { fwPopup = nil }
+    }
+
+    /// 一行显示当前固件与预检结论，点按打开选择固件弹窗。
     private var fwSelectRow: some View {
         let sel = engine.selectedFirmware
         let pf = sel.map { preflight($0) } ?? FwPreflight()
         return Button {
             scanLocalFirmware()
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { fwDrawerOpen.toggle() }
+            toggleFwPopup(.selection)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -1020,7 +1051,7 @@ struct ContentView: View {
                     Image(systemName: "chevron.down")
                         .appFont(12, weight: .semibold)
                         .foregroundStyle(Theme.dim)
-                        .rotationEffect(.degrees(fwDrawerOpen ? 180 : 0))
+                        .rotationEffect(.degrees(fwPopup == .selection ? 180 : 0))
                 }
                 Text(sel.map { fwRowText($0).title } ?? "未选择固件")
                     .appFont(15, weight: .medium)
@@ -1044,56 +1075,67 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .disabled(otaBusy)
         .accessibilityLabel(sel.map { "当前固件：\($0.url?.lastPathComponent ?? $0.label)" } ?? "未选择固件")
-        .accessibilityValue(fwDrawerOpen ? "列表已展开" : "列表已收起")
-        .accessibilityHint(fwDrawerOpen ? "点按收起固件列表" : "点按展开内置固件和本机文件")
+        .accessibilityValue(fwPopup == .selection ? "列表已展开" : "列表已收起")
+        .accessibilityHint(fwPopup == .selection ? "点按收起固件列表" : "点按展开内置固件和本机文件")
     }
 
-    /// 自动预检持续生效，抽屉只折叠详细数据，结论保持可见。
+    /// 自动预检持续生效，结论常显，详细数据在局部弹窗内查看。
     private var fwPreflightSection: some View {
         let sel = engine.selectedFirmware
         let pf = sel.map { preflight($0) } ?? FwPreflight()
-        return DisclosureGroup(isExpanded: $preflightExpanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let fw = sel {
-                    VStack(alignment: .leading, spacing: 4) {
-                        fwKV("文件名", fw.url?.lastPathComponent ?? fw.label, ok: nil)
-                        fwKV("大小", pf.sizeText, ok: nil)
-                        fwKV("头长字段", pf.lenText, ok: pf.lenOK)
-                        fwKV("完整性值", pf.md5Text, ok: pf.md5OK)
-                        fwKV("CRC32", pf.crcText, ok: pf.crcOK)
-                        fwKV("向量表", pf.vectorText, ok: pf.vectorOK)
-                        fwKV("版本串", pf.verText, ok: nil)
-                    }
-                } else if !engine.bundledFirmware.isEmpty {
-                    Text("包内 \(engine.bundledFirmware.count) 个固件随 App 带走，不连盒子也能算出 CRC32 / 头长字段 / md5t。")
+        return Button {
+            toggleFwPopup(.preflight)
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("预检")
+                        .appFont(13, weight: .semibold)
+                        .foregroundStyle(Theme.text)
+                    Label(sel == nil ? "选一个固件就自动算，离线可用"
+                                     : (pf.ok ? "结构预检通过，请核对车辆与固件适配" : "\(pf.verdict)，先别刷；点按查看详情"),
+                          systemImage: sel == nil ? "info.circle" : (pf.ok ? "checkmark.circle" : "exclamationmark.triangle"))
                         .appFont(12)
-                        .foregroundStyle(Theme.dim)
+                        .foregroundStyle(sel == nil || pf.ok ? Theme.dim : Theme.err)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .appFont(12, weight: .semibold)
+                    .foregroundStyle(Theme.accent2)
             }
-            .padding(.top, 8)
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("预检")
-                    .appFont(13, weight: .semibold)
-                    .foregroundStyle(Theme.text)
-                Label(sel == nil ? "选一个固件就自动算，离线可用"
-                                 : (pf.ok ? "结构预检通过，请核对车辆与固件适配" : "\(pf.verdict)，先别刷；展开查看详情"),
-                      systemImage: sel == nil ? "info.circle" : (pf.ok ? "checkmark.circle" : "exclamationmark.triangle"))
-                    .appFont(12)
-                    .foregroundStyle(sel == nil || pf.ok ? Theme.dim : Theme.err)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .frame(minHeight: 44)
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.35)))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
+            .contentShape(Rectangle())
         }
-        .accentColor(Theme.accent2)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.35)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: preflightExpanded)
+        .buttonStyle(.plain)
+        .accessibilityHint("点按查看预检详情弹窗")
     }
 
-    /// 预检 / 说明 / 刷写：固件列表局部覆盖在顶部，打开列表不推动下方布局。
+    private var fwPreflightDetails: some View {
+        let sel = engine.selectedFirmware
+        let pf = sel.map { preflight($0) } ?? FwPreflight()
+        return VStack(alignment: .leading, spacing: 4) {
+            if let fw = sel {
+                fwKV("文件名", fw.url?.lastPathComponent ?? fw.label, ok: nil)
+                fwKV("大小", pf.sizeText, ok: nil)
+                fwKV("头长字段", pf.lenText, ok: pf.lenOK)
+                fwKV("完整性值", pf.md5Text, ok: pf.md5OK)
+                fwKV("CRC32", pf.crcText, ok: pf.crcOK)
+                fwKV("向量表", pf.vectorText, ok: pf.vectorOK)
+                fwKV("版本串", pf.verText, ok: nil)
+            } else {
+                Text(engine.bundledFirmware.isEmpty ? "请先选择或导入一个固件。"
+                     : "包内 \(engine.bundledFirmware.count) 个固件随 App 带走，不连盒子也能算出 CRC32 / 头长字段 / md5t。")
+                    .appFont(12)
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// 预检 / 说明 / 刷写摘要保持紧凑，详情弹窗不推动下方布局。
     private var fwLowerBlock: some View {
         let sel = engine.selectedFirmware
         return VStack(alignment: .leading, spacing: 12) {
@@ -1104,9 +1146,9 @@ struct ContentView: View {
                     Text(fw.note)
                         .appFont(12)
                         .foregroundStyle(Theme.textBody)
-                        .lineLimit(noteExpanded ? nil : 2)
-                    Button(noteExpanded ? "收起说明" : "展开完整说明") {
-                        noteExpanded.toggle()
+                        .lineLimit(2)
+                    Button("展开完整说明") {
+                        toggleFwPopup(.notes)
                     }
                     .appFont(12, weight: .medium)
                     .foregroundStyle(Theme.accent2)
@@ -1116,7 +1158,7 @@ struct ContentView: View {
             }
 
             Button("选择固件文件（.bin）") {
-                fwDrawerOpen = false
+                fwPopup = nil
                 showPicker = true
             }
                 .buttonStyle(SecondaryButtonStyle())
@@ -1128,40 +1170,50 @@ struct ContentView: View {
         }
     }
 
-    /// 高级参数默认收起，当前值始终显示；折叠不重置已经设置的值。
+    /// 当前值始终显示，参数在局部弹窗中调整，关闭后保留设置。
     private var fwOptionsSection: some View {
-        DisclosureGroup(isExpanded: $flashOptionsExpanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                fwStepRow("每包重试", value: $engine.flashRetries, range: 1...20, unit: " 次")
-                    .disabled(otaBusy)
-                fwStepRow("包间延时", value: $engine.flashGapMs, range: 0...500, unit: " ms")
-                    .disabled(otaBusy)
-                Text("丢包频繁就把「包间延时」调到 10–20ms；重试次数越大越耐丢包，代价是失败时等得久。")
-                    .appFont(12)
-                    .foregroundStyle(Theme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.top, 8)
+        Button {
+            toggleFwPopup(.options)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("刷写参数")
-                    .appFont(13, weight: .semibold)
-                    .foregroundStyle(Theme.text)
-                Text("每包重试 \(engine.flashRetries) 次 · 包间延时 \(engine.flashGapMs) ms")
-                    .appFont(12, design: .monospaced)
-                    .foregroundStyle(Theme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("刷写参数")
+                        .appFont(13, weight: .semibold)
+                        .foregroundStyle(Theme.text)
+                    Text("每包重试 \(engine.flashRetries) 次 · 包间延时 \(engine.flashGapMs) ms")
+                        .appFont(12, design: .monospaced)
+                        .foregroundStyle(Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .appFont(12, weight: .semibold)
+                    .foregroundStyle(Theme.accent2)
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .frame(minHeight: 44)
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.35)))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
+            .contentShape(Rectangle())
         }
-        .accentColor(Theme.accent2)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.35)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: flashOptionsExpanded)
+        .buttonStyle(.plain)
+        .accessibilityHint("点按打开刷写参数弹窗")
     }
 
-    /// 刷写：参数抽屉 + 风险勾选 + 开始刷写，对齐镜像站「4 · 刷写」。
+    private var fwOptionsDetails: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            fwStepRow("每包重试", value: $engine.flashRetries, range: 1...20, unit: " 次")
+                .disabled(otaBusy)
+            fwStepRow("包间延时", value: $engine.flashGapMs, range: 0...500, unit: " ms")
+                .disabled(otaBusy)
+            Text("丢包频繁就把「包间延时」调到 10–20ms；重试次数越大越耐丢包，代价是失败时等得久。")
+                .appFont(12)
+                .foregroundStyle(Theme.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// 刷写：参数弹窗入口 + 风险勾选 + 开始刷写，对齐镜像站「4 · 刷写」。
     private var fwFlashBlock: some View {
         let sel = engine.selectedFirmware
         let pfOk = sel.map { preflight($0).ok } ?? false
@@ -1262,99 +1314,47 @@ struct ContentView: View {
         .accessibilityValue("\(value.wrappedValue)\(unit)")
     }
 
-    /// 288pt 卡内浮层：本机文件和全部内置固件共用同一个滚动区。
-    /// 内容再多也只在列表内滚动，预检 / 刷写布局保持原位。
-    private var fwDrawerPanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    /// 四类详情共用同款卡内弹窗：标题与关闭按钮固定，正文可滑动且隐藏滚动条。
+    private func fwPopupPanel<Content: View>(_ popup: FirmwarePopup,
+                                             @ViewBuilder content: () -> Content) -> some View {
+        let contentHeight = firmwarePopupContentHeights[popup] ?? 0
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("选择固件")
+                Text(popup.title)
                     .appFont(13, weight: .semibold)
                     .foregroundStyle(Theme.text)
-                Text(fwBadge)
-                    .appFont(12)
-                    .foregroundStyle(Theme.dim)
-                Spacer(minLength: 0)
-                Button("收起") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { fwDrawerOpen = false }
-                }
-                .appFont(13, weight: .medium)
-                .foregroundStyle(Theme.accent2)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-            }
-
-            ScrollView(.vertical, showsIndicators: true) {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    if !localFirmware.isEmpty {
-                        Text("本机文件 · \(localFirmware.count)")
-                            .appFont(12, weight: .semibold)
-                            .foregroundStyle(Theme.accent2)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(localFirmware, id: \.self) { url in
-                            Button {
-                                load(url)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "doc")
-                                        .foregroundStyle(Theme.dim)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(url.lastPathComponent)
-                                            .appFont(13)
-                                            .foregroundStyle(Theme.textBody)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int {
-                                            Text("\(size) 字节")
-                                                .appFont(12)
-                                                .foregroundStyle(Theme.dim)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            Divider().overlay(Theme.lineSoft)
-                        }
-                    }
-
-                    ForEach(fwSections, id: \.title) { sec in
-                        Text("\(sec.title) · \(sec.items.count)")
-                            .appFont(12, weight: .semibold)
-                            .foregroundStyle(Theme.accent2)
-                            .padding(.top, 4)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(sec.items) { fw in
-                            Button {
-                                noteExpanded = false
-                                engine.selectBundled(id: fw.id)
-                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { fwDrawerOpen = false }
-                            } label: {
-                                firmwareRow(fw)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(engine.selectedFirmware?.id == fw.id ? .isSelected : [])
-                            Divider().overlay(Theme.lineSoft)
-                        }
-                    }
-                    if engine.bundledFirmware.isEmpty {
-                        Text("包内固件没读到，用下面的按钮从文件选 .bin。")
-                            .appFont(13)
-                            .foregroundStyle(Theme.dim)
-                    }
-                    Text(fwFooter)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if popup == .selection {
+                    Text(fwBadge)
                         .appFont(12)
                         .foregroundStyle(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 6)
                 }
-                .padding(10)
-                .onContentHeightChange { height in
-                    if abs(firmwareListContentHeight - height) > 0.5 { firmwareListContentHeight = height }
-                }
+                Spacer(minLength: 0)
+                Button("收起") { closeFwPopup() }
+                    .appFont(13, weight: .medium)
+                    .foregroundStyle(Theme.accent2)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .layoutPriority(1)
+                    .accessibilityLabel("关闭\(popup.title)弹窗")
             }
-            .frame(minHeight: 0, maxHeight: firmwareListContentHeight > 0 ? firmwareListContentHeight : .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .onContentHeightChange { height in
+                        if abs((firmwarePopupContentHeights[popup] ?? 0) - height) > 0.5 {
+                            firmwarePopupContentHeights[popup] = height
+                        }
+                    }
+            }
+            .frame(minHeight: 0, maxHeight: contentHeight > 0 ? contentHeight : .infinity)
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.55)))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
@@ -1362,7 +1362,76 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, alignment: .top)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.lineSoft, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { closeFwPopup() }
         .transition(.opacity)
+    }
+
+    private var fwSelectionContent: some View {
+        LazyVStack(alignment: .leading, spacing: 8) {
+            if !localFirmware.isEmpty {
+                Text("本机文件 · \(localFirmware.count)")
+                    .appFont(12, weight: .semibold)
+                    .foregroundStyle(Theme.accent2)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(localFirmware, id: \.self) { url in
+                    Button {
+                        load(url)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "doc")
+                                .foregroundStyle(Theme.dim)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(url.lastPathComponent)
+                                    .appFont(13)
+                                    .foregroundStyle(Theme.textBody)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int {
+                                    Text("\(size) 字节")
+                                        .appFont(12)
+                                        .foregroundStyle(Theme.dim)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Divider().overlay(Theme.lineSoft)
+                }
+            }
+
+            ForEach(fwSections, id: \.title) { sec in
+                Text("\(sec.title) · \(sec.items.count)")
+                    .appFont(12, weight: .semibold)
+                    .foregroundStyle(Theme.accent2)
+                    .padding(.top, 4)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(sec.items) { fw in
+                    Button {
+                        engine.selectBundled(id: fw.id)
+                        closeFwPopup()
+                    } label: {
+                        firmwareRow(fw)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(engine.selectedFirmware?.id == fw.id ? .isSelected : [])
+                    Divider().overlay(Theme.lineSoft)
+                }
+            }
+            if engine.bundledFirmware.isEmpty {
+                Text("包内固件没读到，用下面的按钮从文件选 .bin。")
+                    .appFont(13)
+                    .foregroundStyle(Theme.dim)
+            }
+            Text(fwFooter)
+                .appFont(12)
+                .foregroundStyle(Theme.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 6)
+        }
     }
 
     // MARK: 内置固件分组
@@ -1658,8 +1727,7 @@ struct ContentView: View {
         }
         let fw = XTBoxEngine.firmware(fromFile: url, data: data)
         engine.selectedFirmware = fw
-        noteExpanded = false
-        fwDrawerOpen = false
+        fwPopup = nil
         ble.log("已选择本地固件：\(url.lastPathComponent) · \(fw.size) 字节")
         ble.log("  CRC \(fw.crcHex) · md5t \(fw.md5t)")
     }
