@@ -424,7 +424,6 @@ struct ContentView: View {
 
     @State private var fwPopup: FirmwarePopup?
     /// 只在面板实际呈现后互锁正文，避免几何暂未就绪时把入口锁死。
-    @State private var fwPresentedPopup: FirmwarePopup?
     @State private var flashAgree = false
     @State private var localFirmware: [URL] = []
     @State private var diagnosticsOpen = false
@@ -1009,6 +1008,7 @@ struct ContentView: View {
                     let availableHeight = max(0, geometry[reminder].minY - 10 - top)
                     // 正文保持互锁，只为当前露出的入口恢复收起操作。
                     if popup != .selection,
+                       availableHeight >= 76,
                        triggerBounds.minY >= viewportBounds.minY - 1,
                        triggerBounds.maxY <= viewportBounds.maxY + 1 {
                         Button { closeFwPopup() } label: {
@@ -1018,8 +1018,7 @@ struct ContentView: View {
                         .frame(width: triggerBounds.width, height: triggerBounds.height)
                         .offset(x: triggerBounds.minX, y: triggerBounds.minY)
                         .accessibilityLabel("关闭\(popup.title)弹窗")
-                        .accessibilityIdentifier(fwPresentedPopup == popup
-                            ? "firmware.trigger.\(popup)" : "firmware.dismiss.trigger.\(popup)")
+                        .accessibilityIdentifier("firmware.trigger.\(popup)")
                     }
                     // 入口与操作区均保持原位，浮层只使用提醒上方的可用空间。
                     if (popup == .selection || triggerBounds.minY >= viewportBounds.minY - 1),
@@ -1032,10 +1031,6 @@ struct ContentView: View {
                             }
                         }
                         .id(popup)
-                        .onAppear { fwPresentedPopup = popup }
-                        .onDisappear {
-                            if fwPresentedPopup == popup { fwPresentedPopup = nil }
-                        }
                         .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2))
                         // 固件与预检按实测内容收缩，长内容最多展开到常显提醒上方。
                         // 参数面板沿用原来的紧凑上限。
@@ -1055,14 +1050,14 @@ struct ContentView: View {
         fwLowerBlock
             // 为正文建立明确的无障碍隐藏边界，避免原入口与收起代理同时暴露。
             .accessibilityElement(children: .contain)
-            .accessibilityHidden(fwPresentedPopup != nil)
+            .accessibilityHidden(fwPopup != nil)
             // 吸收页面剩余高度，操作区保持顶对齐，常显提醒落在卡片底部。
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.bottom, 4)
             .transformAnchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) { anchors, anchor in
                 anchors[.viewport] = anchor
             }
-            .allowsHitTesting(fwPresentedPopup == nil)
+            .allowsHitTesting(fwPopup == nil)
     }
 
     private func toggleFwPopup(_ popup: FirmwarePopup) {
@@ -1074,7 +1069,6 @@ struct ContentView: View {
     private func closeFwPopup() {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
             fwPopup = nil
-            fwPresentedPopup = nil
         }
     }
 
@@ -1170,6 +1164,7 @@ struct ContentView: View {
         .accessibilityValue(fwPopup == .preflight ? "已展开" : "已收起")
         .accessibilityHint("点按查看预检详情和固件说明")
         .accessibilityIdentifier("firmware.trigger.preflight")
+        .accessibilityHidden(fwPopup != nil)
     }
 
     private var fwPreflightDetails: some View {
@@ -1220,6 +1215,7 @@ struct ContentView: View {
             }
                 .buttonStyle(SecondaryButtonStyle())
                 .disabled(otaBusy)
+                .accessibilityHidden(fwPopup != nil)
 
             Divider().overlay(Theme.lineSoft)
 
@@ -1261,6 +1257,7 @@ struct ContentView: View {
         .accessibilityValue(fwPopup == .options ? "已展开" : "已收起")
         .accessibilityHint("点按打开刷写参数弹窗")
         .accessibilityIdentifier("firmware.trigger.options")
+        .accessibilityHidden(fwPopup != nil)
     }
 
     private var fwOptionsDetails: some View {
@@ -1316,6 +1313,7 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled(otaBusy)
             .accessibilityValue(flashAgree ? "已勾选" : "未勾选")
+            .accessibilityHidden(fwPopup != nil)
 
             Button {
                 Task { await engine.flash() }
@@ -1325,6 +1323,7 @@ struct ContentView: View {
             .buttonStyle(PrimaryButtonStyle())
             .disabled(ble.state != .ready || sel == nil || !pfOk || !flashAgree
                       || otaBusy || deviceOperationBusy)
+            .accessibilityHidden(fwPopup != nil)
 
             if let why = fwBlockReason {
                 Text(why)
@@ -1338,6 +1337,7 @@ struct ContentView: View {
             }
             .buttonStyle(SecondaryButtonStyle())
             .disabled(otaBusy || deviceOperationBusy)
+            .accessibilityHidden(fwPopup != nil)
 
             Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
                 .appFont(12)

@@ -29,6 +29,40 @@ jobs:
       - name: List project (diagnostics)
         run: xcodebuild -list -project XTBox.xcodeproj
 
+      - name: Regression test actual switch engine and BLE queue
+        run: |
+          set -euo pipefail
+          mkdir -p check/regressions
+          xcrun swiftc -swift-version 5 -parse-as-library \
+            XTBox/Core/XTBoxCore.swift \
+            XTBox/Core/XTFirmwareCatalog.swift \
+            XTBox/Core/XTBoxEngine.swift \
+            tools/switch_sync_regression.swift \
+            -o check/regressions/switch-sync
+          check/regressions/switch-sync
+          xcrun swiftc -swift-version 5 -parse-as-library \
+            XTBox/Core/XTBoxCore.swift \
+            XTBox/Core/XTBoxBLE.swift \
+            tools/ble_reply_regression.swift \
+            -o check/regressions/ble-reply
+          check/regressions/ble-reply
+
+      - name: Restore compiler module cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
+        with:
+          path: |
+            build-ui/ModuleCache.noindex
+            build-ui/SDKStatCaches.noindex
+            build/ModuleCache.noindex
+            build/SDKStatCaches.noindex
+          key: ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-
+
       - name: Prepare iPhone 13 Pro Max simulator
         timeout-minutes: 10
         run: |
@@ -73,41 +107,8 @@ jobs:
           print("Simulator boot requested; compiling before waiting for readiness", flush=True)
           PY
 
-      - name: Restore compiler module cache
-        uses: actions/cache@v4
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
-        with:
-          path: |
-            build-ui/ModuleCache.noindex
-            build-ui/SDKStatCaches.noindex
-            build/ModuleCache.noindex
-            build/SDKStatCaches.noindex
-          key: ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-
-
-      - name: Regression test actual switch engine and BLE queue
-        run: |
-          set -euo pipefail
-          mkdir -p check/regressions
-          xcrun swiftc -swift-version 5 -parse-as-library \
-            XTBox/Core/XTBoxCore.swift \
-            XTBox/Core/XTFirmwareCatalog.swift \
-            XTBox/Core/XTBoxEngine.swift \
-            tools/switch_sync_regression.swift \
-            -o check/regressions/switch-sync
-          check/regressions/switch-sync
-          xcrun swiftc -swift-version 5 -parse-as-library \
-            XTBox/Core/XTBoxCore.swift \
-            XTBox/Core/XTBoxBLE.swift \
-            tools/ble_reply_regression.swift \
-            -o check/regressions/ble-reply
-          check/regressions/ble-reply
-
       - name: Compile UI regression app
+        id: compile_ui
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -233,6 +234,19 @@ jobs:
           name: xtbox-2.0-unsigned-ipa
           path: 小特盒子2.0.ipa
           retention-days: 30
+
+      - name: Save compiled module cache
+        if: ${{ !cancelled() && steps.compile_ui.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          path: |
+            build-ui/ModuleCache.noindex
+            build-ui/SDKStatCaches.noindex
+            build/ModuleCache.noindex
+            build/SDKStatCaches.noindex
+          key: ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}
 
       - name: Release on tag
         if: startsWith(github.ref, 'refs/tags/')
