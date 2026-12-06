@@ -90,7 +90,7 @@ final class FirmwarePopupUITests: XCTestCase {
         let longPreflightHeight = popup("preflight").frame.height
         try verifyMergedNotes(firmwareID: firstFirmwareID, prefix: firstNotePrefix,
                               suffix: firstNoteSuffix)
-        try close("preflight")
+        try close("preflight", fromTrigger: true)
 
         // Exercise presentation lifecycle across the real dock and between panels.
         try open("preflight", suffix: "before-tab-switch")
@@ -138,7 +138,7 @@ final class FirmwarePopupUITests: XCTestCase {
         try tapRetryButton(increment: true)
         try require("Increment updates the retry setting") { self.retryValueIfPresent() == initial + 1 }
         capture("options-incremented")
-        try close("options")
+        try close("options", fromTrigger: true)
 
         try open("options", suffix: "retained-increment")
         XCTAssertEqual(try retryValue(), initial + 1, "Closing and reopening must preserve the changed value")
@@ -154,6 +154,14 @@ final class FirmwarePopupUITests: XCTestCase {
         // A final real tap proves the lower entry did not strand the earlier controls.
         try open("preflight", suffix: "after-options")
         try close("preflight")
+        try require("Closing drawers restores all six real operation buttons") {
+            [self.trigger("preflight"), self.trigger("options"),
+             self.app.buttons["选择固件文件（.bin）"],
+             self.app.buttons["我知道刷写有风险：中途断电会停在 bootloader，回退需重刷官方原版。"],
+             self.app.buttons["开始刷写"], self.app.buttons["解除写通道锁定"]].allSatisfy {
+                $0.exists && $0.frame.height > 0 && (!$0.isEnabled || $0.isHittable)
+            }
+        }
         capture("completed")
     }
 
@@ -309,6 +317,8 @@ final class FirmwarePopupUITests: XCTestCase {
         try require("Presented drawer hides background operation controls from accessibility") {
             !self.app.buttons["选择固件文件（.bin）"].exists
                 && !self.app.buttons["解除写通道锁定"].exists
+                && !self.app.buttons["开始刷写"].exists
+                && !self.app.buttons["我知道刷写有风险：中途断电会停在 bootloader，回退需重刷官方原版。"].exists
                 && ["preflight", "options"].allSatisfy { entry in
                     let buttons = self.app.buttons.matching(identifier: "firmware.trigger.\(entry)")
                     return buttons.count == (entry == key ? 1 : 0)
@@ -321,10 +331,11 @@ final class FirmwarePopupUITests: XCTestCase {
         }
     }
 
-    private func close(_ key: String) throws {
+    private func close(_ key: String, fromTrigger: Bool = false) throws {
         let closeButton = app.buttons["firmware.popup.close.\(key)"]
-        try require("\(key) close button is tappable") { closeButton.exists && closeButton.isHittable }
-        closeButton.tap()
+        let dismissal = fromTrigger ? trigger(key) : closeButton
+        try require("\(key) dismissal control is tappable") { dismissal.exists && dismissal.isHittable }
+        dismissal.tap()
         try require("\(key) panel disappears after closing") { !self.popup(key).exists }
         XCTAssertFalse(app.buttons["firmware.popup.close.\(key)"].exists)
         assertNoStandaloneNotes()

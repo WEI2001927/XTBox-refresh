@@ -276,7 +276,11 @@ struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        Self.appearance(configuration.label, isEnabled: isEnabled, isPressed: configuration.isPressed)
+    }
+
+    fileprivate static func appearance<Label: View>(_ label: Label, isEnabled: Bool, isPressed: Bool = false) -> some View {
+        label
             .appFont(15, weight: .semibold)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
@@ -289,7 +293,7 @@ struct PrimaryButtonStyle: ButtonStyle {
             .background(
                 RoundedRectangle(cornerRadius: 10)
                     .fill(isEnabled
-                          ? Theme.button.opacity(configuration.isPressed ? 0.75 : 1)
+                          ? Theme.button.opacity(isPressed ? 0.75 : 1)
                           : Theme.card2)
             )
             .overlay(
@@ -304,7 +308,11 @@ struct SecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        Self.appearance(configuration.label, isEnabled: isEnabled, isPressed: configuration.isPressed)
+    }
+
+    fileprivate static func appearance<Label: View>(_ label: Label, isEnabled: Bool, isPressed: Bool = false) -> some View {
+        label
             .appFont(15, weight: .medium)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
@@ -316,7 +324,7 @@ struct SecondaryButtonStyle: ButtonStyle {
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(Theme.card2.opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45))
+                    .fill(Theme.card2.opacity(isEnabled ? (isPressed ? 0.7 : 1) : 0.45))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10).stroke(Theme.line, lineWidth: 1)
@@ -981,7 +989,7 @@ struct ContentView: View {
         return Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
             VStack(alignment: .leading, spacing: 10) {
                 fwSelectRow
-                fwFixedArea(isPopupPresented: activePopup != nil)
+                fwFixedArea(activePopup: activePopup)
 
                 // 提醒保留完整高度；上方操作区固定排布。
                 Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
@@ -1006,20 +1014,6 @@ struct ContentView: View {
                     let viewportBounds = geometry[viewport]
                     let top = triggerBounds.maxY + 6
                     let availableHeight = max(0, geometry[reminder].minY - 10 - top)
-                    // 正文保持互锁，只为当前露出的入口恢复收起操作。
-                    if popup != .selection,
-                       availableHeight >= 76,
-                       triggerBounds.minY >= viewportBounds.minY - 1,
-                       triggerBounds.maxY <= viewportBounds.maxY + 1 {
-                        Button { closeFwPopup() } label: {
-                            Color.clear.contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .frame(width: triggerBounds.width, height: triggerBounds.height)
-                        .offset(x: triggerBounds.minX, y: triggerBounds.minY)
-                        .accessibilityLabel("关闭\(popup.title)弹窗")
-                        .accessibilityIdentifier("firmware.trigger.\(popup)")
-                    }
                     // 入口与操作区均保持原位，浮层只使用提醒上方的可用空间。
                     if (popup == .selection || triggerBounds.minY >= viewportBounds.minY - 1),
                        availableHeight >= 76 {
@@ -1046,19 +1040,26 @@ struct ContentView: View {
     }
 
     /// 预检到解除写通道锁定固定排布；抽屉覆盖正文，不添加滚动余量或移动入口。
-    private func fwFixedArea(isPopupPresented: Bool) -> some View {
-        fwLowerBlock
-            // 为正文建立明确的无障碍隐藏边界，避免原入口与收起代理同时暴露。
-            .accessibilityElement(children: isPopupPresented ? .ignore : .contain)
-            .accessibilityIdentifier(isPopupPresented ? "firmware.fixed-area.suspended" : "firmware.fixed-area.ready")
-            .accessibilityHidden(isPopupPresented)
+    private func fwFixedArea(activePopup: FirmwarePopup?) -> some View {
+        fwLowerBlock(activePopup: activePopup)
             // 吸收页面剩余高度，操作区保持顶对齐，常显提醒落在卡片底部。
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.bottom, 4)
             .transformAnchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) { anchors, anchor in
                 anchors[.viewport] = anchor
             }
-            .allowsHitTesting(!isPopupPresented)
+    }
+
+    /// 展开抽屉时，背景操作仅保留同尺寸外观，不实例化 Button。
+    @ViewBuilder
+    private func fwOperation<Control: View, Appearance: View>(
+        _ interactive: Bool, @ViewBuilder control: () -> Control, @ViewBuilder appearance: () -> Appearance
+    ) -> some View {
+        if interactive {
+            control()
+        } else {
+            appearance().accessibilityHidden(true).allowsHitTesting(false)
+        }
     }
 
     private func toggleFwPopup(_ popup: FirmwarePopup) {
@@ -1128,12 +1129,10 @@ struct ContentView: View {
     }
 
     /// 自动预检持续生效，结论常显，详细数据在局部弹窗内查看。
-    private var fwPreflightSection: some View {
+    private func fwPreflightSection(activePopup: FirmwarePopup?) -> some View {
         let sel = engine.selectedFirmware
         let pf = sel.map { preflight($0) } ?? FwPreflight()
-        return Button {
-            toggleFwPopup(.preflight)
-        } label: {
+        let appearance = {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("预检")
@@ -1157,15 +1156,19 @@ struct ContentView: View {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        return fwOperation(activePopup == nil || activePopup == .preflight) {
+            Button { toggleFwPopup(.preflight) } label: { appearance() }
+                .buttonStyle(.plain)
+                .accessibilityValue(activePopup == .preflight ? "已展开" : "已收起")
+                .accessibilityHint(activePopup == .preflight ? "点按收起预检详情" : "点按查看预检详情和固件说明")
+                .accessibilityIdentifier("firmware.trigger.preflight")
+        } appearance: {
+            appearance()
+        }
         .id(FirmwarePopup.preflight)
         .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
             [.trigger(.preflight): $0]
         }
-        .accessibilityValue(fwPopup == .preflight ? "已展开" : "已收起")
-        .accessibilityHint("点按查看预检详情和固件说明")
-        .accessibilityIdentifier("firmware.trigger.preflight")
-        .accessibilityHidden(fwPopup != nil)
     }
 
     private var fwPreflightDetails: some View {
@@ -1206,30 +1209,27 @@ struct ContentView: View {
     }
 
     /// 预检内包含完整固件说明，详情弹窗不推动下方布局。
-    private var fwLowerBlock: some View {
+    private func fwLowerBlock(activePopup: FirmwarePopup?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            fwPreflightSection
+            fwPreflightSection(activePopup: activePopup)
 
-            Button("选择固件文件（.bin）") {
-                fwPopup = nil
-                showPicker = true
+            fwOperation(activePopup == nil) {
+                Button("选择固件文件（.bin）") { showPicker = true }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(otaBusy)
+            } appearance: {
+                SecondaryButtonStyle.appearance(Text("选择固件文件（.bin）"), isEnabled: !otaBusy)
             }
-                .buttonStyle(SecondaryButtonStyle())
-                .disabled(otaBusy)
-                .accessibilityIdentifier(fwPopup == nil ? "firmware.operation.import.ready" : "firmware.operation.import.suspended")
-                .accessibilityHidden(fwPopup != nil)
 
             Divider().overlay(Theme.lineSoft)
 
-            fwFlashBlock
+            fwFlashBlock(activePopup: activePopup)
         }
     }
 
     /// 当前值始终显示，参数在局部弹窗中调整，关闭后保留设置。
-    private var fwOptionsSection: some View {
-        Button {
-            toggleFwPopup(.options)
-        } label: {
+    private func fwOptionsSection(activePopup: FirmwarePopup?) -> some View {
+        let appearance = { [self] in
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("刷写参数")
@@ -1251,15 +1251,19 @@ struct ContentView: View {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        return fwOperation(activePopup == nil || activePopup == .options) {
+            Button { toggleFwPopup(.options) } label: { appearance() }
+                .buttonStyle(.plain)
+                .accessibilityValue(activePopup == .options ? "已展开" : "已收起")
+                .accessibilityHint(activePopup == .options ? "点按收起刷写参数" : "点按打开刷写参数弹窗")
+                .accessibilityIdentifier("firmware.trigger.options")
+        } appearance: {
+            appearance()
+        }
         .id(FirmwarePopup.options)
         .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
             [.trigger(.options): $0]
         }
-        .accessibilityValue(fwPopup == .options ? "已展开" : "已收起")
-        .accessibilityHint("点按打开刷写参数弹窗")
-        .accessibilityIdentifier("firmware.trigger.options")
-        .accessibilityHidden(fwPopup != nil)
     }
 
     private var fwOptionsDetails: some View {
@@ -1276,16 +1280,34 @@ struct ContentView: View {
     }
 
     /// 刷写：参数弹窗入口 + 风险勾选 + 开始刷写，对齐镜像站「4 · 刷写」。
-    private var fwFlashBlock: some View {
+    private func fwFlashBlock(activePopup: FirmwarePopup?) -> some View {
         let sel = engine.selectedFirmware
         let pfOk = sel.map { preflight($0).ok } ?? false
+        let flashDisabled = ble.state != .ready || sel == nil || !pfOk || !flashAgree
+                            || otaBusy || deviceOperationBusy
+        let unlockDisabled = otaBusy || deviceOperationBusy
+        let checkLabel = { [self] in
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: flashAgree ? "checkmark.square.fill" : "square")
+                    .appFont(15)
+                    .foregroundStyle(flashAgree ? Theme.accent2 : Theme.dim)
+                Text("我知道刷写有风险：中途断电会停在 bootloader，回退需重刷官方原版。")
+                    .appFont(12)
+                    .foregroundStyle(flashAgree ? Theme.textBody : Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        let flashLabel = { [self] in Text(otaBusy ? otaStatusText : "开始刷写") }
         return VStack(alignment: .leading, spacing: 10) {
             Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
                 .appFont(12)
                 .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
                 .fixedSize(horizontal: false, vertical: true)
 
-            fwOptionsSection
+            fwOptionsSection(activePopup: activePopup)
 
             if otaBusy {
                 ProgressView(value: engine.otaProgress)
@@ -1296,36 +1318,22 @@ struct ContentView: View {
                     .foregroundStyle(Theme.accent2)
             }
 
-            Button {
-                flashAgree.toggle()
-            } label: {
-                HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: flashAgree ? "checkmark.square.fill" : "square")
-                        .appFont(15)
-                        .foregroundStyle(flashAgree ? Theme.accent2 : Theme.dim)
-                    Text("我知道刷写有风险：中途断电会停在 bootloader，回退需重刷官方原版。")
-                        .appFont(12)
-                        .foregroundStyle(flashAgree ? Theme.textBody : Theme.dim)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+            fwOperation(activePopup == nil) {
+                Button { flashAgree.toggle() } label: { checkLabel() }
+                    .buttonStyle(.plain)
+                    .disabled(otaBusy)
+                    .accessibilityValue(flashAgree ? "已勾选" : "未勾选")
+            } appearance: {
+                checkLabel()
             }
-            .buttonStyle(.plain)
-            .disabled(otaBusy)
-            .accessibilityValue(flashAgree ? "已勾选" : "未勾选")
-            .accessibilityHidden(fwPopup != nil)
 
-            Button {
-                Task { await engine.flash() }
-            } label: {
-                Text(otaBusy ? otaStatusText : "开始刷写")
+            fwOperation(activePopup == nil) {
+                Button { Task { await engine.flash() } } label: { flashLabel() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(flashDisabled)
+            } appearance: {
+                PrimaryButtonStyle.appearance(flashLabel(), isEnabled: !flashDisabled)
             }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(ble.state != .ready || sel == nil || !pfOk || !flashAgree
-                      || otaBusy || deviceOperationBusy)
-            .accessibilityHidden(fwPopup != nil)
 
             if let why = fwBlockReason {
                 Text(why)
@@ -1334,12 +1342,13 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Button("解除写通道锁定") {
-                Task { await engine.unlockWriteChannel() }
+            fwOperation(activePopup == nil) {
+                Button("解除写通道锁定") { Task { await engine.unlockWriteChannel() } }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(unlockDisabled)
+            } appearance: {
+                SecondaryButtonStyle.appearance(Text("解除写通道锁定"), isEnabled: !unlockDisabled)
             }
-            .buttonStyle(SecondaryButtonStyle())
-            .disabled(otaBusy || deviceOperationBusy)
-            .accessibilityHidden(fwPopup != nil)
 
             Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
                 .appFont(12)
