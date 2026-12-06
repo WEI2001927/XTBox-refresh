@@ -79,9 +79,11 @@ private struct ContentHeightPreferenceKey: PreferenceKey {
 }
 
 private extension View {
-    func onContentHeightChange(_ perform: @escaping (CGFloat) -> Void) -> some View {
+    func onContentHeightChange(subtracting extraHeight: CGFloat = 0,
+                               _ perform: @escaping (CGFloat) -> Void) -> some View {
         background(GeometryReader { geometry in
-            Color.clear.preference(key: ContentHeightPreferenceKey.self, value: geometry.size.height)
+            Color.clear.preference(key: ContentHeightPreferenceKey.self,
+                                   value: max(0, geometry.size.height - extraHeight))
         })
         .onPreferenceChange(ContentHeightPreferenceKey.self, perform: perform)
     }
@@ -590,22 +592,24 @@ struct ContentView: View {
 
     private var linkSection: some View {
         GeometryReader { geometry in
+            let extraHeight = linkContentHeight > 0 ? max(0, geometry.size.height - linkContentHeight) : 0
             Group {
                 if linkContentHeight > geometry.size.height + 0.5 {
-                    // 仅在横屏、小屏或大字号溢出时整组滚动；须知本身没有滚动窗口。
+                    // 小屏或大字号仅按原文自然高度整组滚动，须知本身没有滚动窗口。
                     ScrollView(.vertical, showsIndicators: false) {
-                        linkCards
+                        linkCards()
                     }
                 } else {
-                    linkCards
+                    // 连接卡保持紧凑，剩余高度均分到三段须知的上下留白。
+                    linkCards(extraHeight: extraHeight)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         }
     }
 
-    /// 两张卡按内容紧凑排版，把连接操作省下的空间留给完整须知。
-    private var linkCards: some View {
+    /// 紧凑操作区 + 自适应阅读区：须知附注自然落在页面底部。
+    private func linkCards(extraHeight: CGFloat = 0) -> some View {
         VStack(spacing: 10) {
             Card(title: "连接盒子", badge: ble.state.text) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -644,26 +648,28 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            safetyCard
+            safetyCard(extraHeight: extraHeight)
         }
         .frame(maxWidth: .infinity, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
-        .onContentHeightChange { height in
-            if abs(linkContentHeight - height) > 0.5 { linkContentHeight = height }
+        .onContentHeightChange(subtracting: extraHeight) { naturalHeight in
+            // 偏好值已扣掉分配的留白，保持自然高度与视口高度相互独立。
+            if abs(linkContentHeight - naturalHeight) > 0.5 { linkContentHeight = naturalHeight }
         }
     }
 
     // MARK: 实车测试安全须知
 
     /// 一条一段金框：文字照抄实车须知，别改口气
-    private func safetyBox(_ text: String) -> some View {
+    private func safetyBox(_ text: String, extraHeight: CGFloat = 0) -> some View {
         Text(text)
             .appFont(13)
             .foregroundStyle(Theme.note)
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10 + extraHeight / 2)
             .background(Theme.card2.opacity(0.72))
             .overlay(
                 RoundedRectangle(cornerRadius: 10).stroke(Theme.noteLine, lineWidth: 1)
@@ -671,14 +677,14 @@ struct ContentView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    private var safetyCard: some View {
+    private func safetyCard(extraHeight: CGFloat = 0) -> some View {
         Card(title: "实车测试安全须知", badge: "先读再试") {
             VStack(alignment: .leading, spacing: 8) {
-                safetyBox("测试前必做： ① 车辆停稳、挂 P 档、空载；② 选封闭场地或空旷路段，不要在公共道路或车流密集处测试；③ 车上不要坐人（尤其不要坐后排）；④ 先确认原厂功能与仪表显示一切正常，再逐项开启。")
+                safetyBox("测试前必做： ① 车辆停稳、挂 P 档、空载；② 选封闭场地或空旷路段，不要在公共道路或车流密集处测试；③ 车上不要坐人（尤其不要坐后排）；④ 先确认原厂功能与仪表显示一切正常，再逐项开启。", extraHeight: extraHeight / 3)
 
-                safetyBox("测试中： ① 一次只开一个功能，确认表现正常再开下一个，不要同时叠加多个改动；② 行车中禁止操作手机、禁止刷写固件，需要操作请先停车；③ 任何一步出现异常（仪表报警、异响、动力异常、功能误触发），立即停止测试，关闭对应开关并回退固件。")
+                safetyBox("测试中： ① 一次只开一个功能，确认表现正常再开下一个，不要同时叠加多个改动；② 行车中禁止操作手机、禁止刷写固件，需要操作请先停车；③ 任何一步出现异常（仪表报警、异响、动力异常、功能误触发），立即停止测试，关闭对应开关并回退固件。", extraHeight: extraHeight / 3)
 
-                safetyBox("测试边界与可用性提醒： 红绿灯自动启停、绿灯续行等辅助驾驶实验功能，严禁在公共道路上启用或测试，仅限在封闭场地内做功能验证。本工具为临时交流测试用途，不保证持续有效或长期可用，如需恢复官方原版，请直接使用官方 App（或官方小程序）恢复原厂版本即可。")
+                safetyBox("测试边界与可用性提醒： 红绿灯自动启停、绿灯续行等辅助驾驶实验功能，严禁在公共道路上启用或测试，仅限在封闭场地内做功能验证。本工具为临时交流测试用途，不保证持续有效或长期可用，如需恢复官方原版，请直接使用官方 App（或官方小程序）恢复原厂版本即可。", extraHeight: extraHeight / 3)
 
                 Text("建议每次测试前后各记录一次车辆状态（仪表、报警、续航），有问题可对照回溯。")
                     .appFont(12)
