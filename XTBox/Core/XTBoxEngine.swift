@@ -8,6 +8,7 @@
 import Foundation
 import Combine
 
+@MainActor
 final class XTBoxEngine: ObservableObject {
 
     // MARK: 能力
@@ -61,8 +62,8 @@ final class XTBoxEngine: ObservableObject {
     @Published private(set) var isVr4 = false
     @Published private(set) var channel: Channel = .none
 
-    @Published var flags: UInt8 = 0
-    @Published var intentFlags: UInt8 = 0
+    @Published private(set) var flags: UInt8 = 0
+    @Published private(set) var intentFlags: UInt8 = 0
     @Published private(set) var status: XTSwitch.Status?
 
     @Published private(set) var pendingSwitch: String?
@@ -98,6 +99,7 @@ final class XTBoxEngine: ObservableObject {
 
     private func bind() {
         bag.removeAll()
+        resetSwitchState()
         guard let ble else { return }
         ble.$state
             .removeDuplicates()
@@ -105,7 +107,7 @@ final class XTBoxEngine: ObservableObject {
                 guard let self else { return }
                 if st == .ready {
                     let wasWaitingForReboot = self.otaState == .rebooting
-                    Task {
+                    Task { @MainActor in
                         await self.readState()
                         if wasWaitingForReboot, self.otaState == .rebooting,
                            self.ble?.state == .ready {
@@ -114,6 +116,8 @@ final class XTBoxEngine: ObservableObject {
                             self.ble?.log("小特盒子已重新连接，刷写锁定已解除")
                         }
                     }
+                } else {
+                    self.resetSwitchState()
                 }
             }
             .store(in: &bag)
@@ -124,25 +128,84 @@ final class XTBoxEngine: ObservableObject {
 
     // MARK: 读状态
 
-    func readState() async {
-        guard let ble, ble.state == .ready else { return }
-        isReading = true
-        defer { isReading = false }
+    private var readRequestID: UUID?
+    private var connectionID = UUID()
+    private var switchSettings: XTSwitch.Settings?
 
-        // 先要一次版本串（0x72/0x00），拿不到也不影响后面读开关
+    private func resetSwitchState() {
+        connectionID = UUID()
+        readRequestID = nil
+        isReading = false
+        writeRequestID = nil
+        pendingSwitch = nil
+        allOffBusy = false
+        r79Unlocked = false
+        isR3b = false
+        isVr4 = false
+        status = nil
+        flags = 0
+        intentFlags = 0
+        support = .unknown
+        channel = .none
+        switchSettings = nil
+        readStage = "等待连接后读取开关状态"
+        ble?.covertConfirmed = false
+    }
+
+    private func readIsCurrent(_ id: UUID, on transport: XTBoxBLE) -> Bool {
+        readRequestID == id && ble === transport && transport.state == .ready
+    }
+
+    /// 只查询盒子的实际状态；连接、刷新与写入后回读均不发送设置探针。
+    @discardableResult
+    func readState() async -> Bool {
+        guard let ble, ble.state == .ready, !isReading,
+              otaState != .enteringOTA, otaState != .flashing,
+              otaState != .verifying else { return false }
+        let id = UUID()
+        readRequestID = id
+        isReading = true
+        status = nil
+        switchSettings = nil
+        defer {
+            if readRequestID == id {
+                isReading = false
+                readRequestID = nil
+            }
+        }
+
         readStage = "正在校验固件版本"
         if let payload = try? await ble.request(frame: XTOTA.versionFrame(type: [0]),
-                                                expect: [(0x72, 0x00)],
+                                                expect: [(0x72, 0x01), (0x72, 0x00)],
                                                 timeoutMs: 1500) {
+            guard readIsCurrent(id, on: ble) else { return false }
             let text = String(bytes: payload.filter { (0x20...0x7E).contains($0) }, encoding: .ascii)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !text.isEmpty { ble.updateFirmwareVersion(text) }
         }
+        guard readIsCurrent(id, on: ble) else { return false }
         firmwareVersionCheck(ble.firmwareVersion)
 
-        if await readViaV5() { return }
-        readStage = "尝试隐道 / 标准通道…"
-        _ = await readViaLegacy(covertFirst: true)
+        // 隐道查询/保存复用设备原有设置，避免硬编码覆盖其它客户端的配置。
+        readStage = "正在读取盒子基础设置"
+        if let payload = try? await ble.request(frame: XTFrame.build(0x90, 0x01, []),
+                                                expect: [(0x90, 0x01)], timeoutMs: 1500) {
+            guard readIsCurrent(id, on: ble) else { return false }
+            switchSettings = XTSwitch.Settings(payload)
+        }
+        guard readIsCurrent(id, on: ble) else { return false }
+
+        if await readSwitchPages(channel: .covert, id: id, on: ble) { return true }
+        guard readIsCurrent(id, on: ble) else { return false }
+        if await readSwitchPages(channel: .v5, id: id, on: ble) { return true }
+        guard readIsCurrent(id, on: ble) else { return false }
+        status = nil
+        intentFlags = flags
+        support = .none
+        channel = .none
+        readStage = "状态未同步：未读到完整开关状态，请刷新重试"
+        ble.log(readStage)
+        return false
     }
 
     private func firmwareVersionCheck(_ v: String) {
@@ -150,83 +213,64 @@ final class XTBoxEngine: ObservableObject {
         isVr4 = XTSwitch.isVr4(v)
     }
 
-    private func readViaV5() async -> Bool {
-        guard let ble else { return false }
-        readStage = "尝试 v5 探针…"
-        do {
-            _ = try await ble.request(frame: XTSwitch.buildProbeSet(flags: [flags]),
-                                      expect: [(0x82, 0x00), (0x82, 0x02)])
-        } catch {
-            return false
-        }
+    private func readSwitchPages(channel ch: Channel, id: UUID, on ble: XTBoxBLE) async -> Bool {
+        let covert = ch == .covert
+        readStage = covert ? "正在查询开关状态（144/0）" : "正在查询开关状态（0x82/2）"
         var pages: [XTSwitch.Page?] = []
-        pageLoop: for p in 0..<XTO.swPagesMax {
+        var total: Int?
+        // flags 与现有诊断字段位于前 48 字节。扩展固件报 5–8 页时，
+        // 读取完整基础四页，不猜测隐道仅两位页码之外的扩展编码。
+        for index in 0..<XTO.swPages {
+            guard readIsCurrent(id, on: ble) else { return false }
+            let settings = switchSettings ?? XTSwitch.Settings()
+            let frame = covert
+                ? XTSwitch.buildCovertQuery(apTime: [settings.apTime], apNumber: [settings.apNumber],
+                                            driversSeat: [settings.driversSeat], page: [UInt8(index)])
+                : XTSwitch.buildQuery(page: [UInt8(index)])
             do {
-                let payload = try await ble.request(frame: XTSwitch.buildQuery(page: [UInt8(p)]),
-                                                   expect: [(0x82, 0x02)])
+                let payload = try await ble.request(frame: frame,
+                                                    expect: [(0x90, 0x00), (0x82, 0x02)], timeoutMs: 2200)
+                guard readIsCurrent(id, on: ble) else { return false }
                 switch XTSwitch.decodePage(payload) {
-                case let .success(pg):
-                    pages.append(pg)
-                    if pages.count >= pg.pages { break pageLoop }
-                case let .failure(err):
-                    ble.log("页帧被拒：\(err.localizedDescription)")
-                    break
+                case let .success(page):
+                    guard page.page == index, page.pages >= XTO.swPages,
+                          total == nil || total == page.pages else {
+                        ble.log("状态页序号或总页数不一致，放弃本次回读")
+                        return false
+                    }
+                    total = page.pages
+                    pages.append(page)
+                case let .failure(error):
+                    ble.log("页帧被拒：\(error.localizedDescription)")
+                    return false
                 }
             } catch {
-                break pageLoop
+                if readIsCurrent(id, on: ble) {
+                    ble.log("\(covert ? "144/0" : "0x82/2") 查询失败：\(error.localizedDescription)")
+                }
+                return false
             }
         }
-        guard let img = XTSwitch.image(from: pages), let st = XTSwitch.decodeStatus(img) else { return false }
-        apply(st, channel: .v5)
-        ble.log(String(format: "v5 读取成功，flags=0x%02X", st.flags))
-        ble.log(String(format: "%@ 读取成功，flags=0x%02X", channel.rawValue, st.flags))
-        return true
-    }
-
-    private func readViaLegacy(covertFirst: Bool) async -> Bool {
-        guard let ble else { return false }
-        var pages: [XTSwitch.Page?] = []
-        let total = covertFirst ? 4 : XTO.swPages
-        legacyLoop: for p in 0..<total {
-            let frame = covertFirst
-                ? XTSwitch.buildCovertQuery(apTime: [1], apNumber: [1], driversSeat: [0], page: [UInt8(p)])
-                : XTSwitch.buildQuery(page: [UInt8(p)])
-            do {
-                let payload = try await ble.request(frame: frame, expect: [(0x90, 0x00), (0x82, 0x02)])
-                if XTSwitch.looksLikeXD(payload),
-                   let txt = String(bytes: payload, encoding: .ascii) {
-                    ble.log("识别到 XD 健康串（\(txt)）")
-                }
-                switch XTSwitch.decodePage(payload) {
-                case let .success(pg):
-                    pages.append(pg)
-                case let .failure(err):
-                    ble.log("页帧被拒：\(err.localizedDescription)")
-                }
-            } catch {
-                break legacyLoop
-            }
+        guard readIsCurrent(id, on: ble),
+              let image = XTSwitch.image(from: pages, requiredPageCount: XTO.swPages),
+              let actual = XTSwitch.decodeStatus(image) else { return false }
+        apply(actual, channel: ch)
+        ble.covertConfirmed = covert
+        ble.log(String(format: "%@ 读取成功，flags=0x%02X", covert ? "144/0" : "0x82/2", actual.flags))
+        if (total ?? 0) > XTO.swPages {
+            ble.log("已同步基础开关状态；扩展诊断页不参与开关判定")
         }
-        guard let img = XTSwitch.image(from: pages), let st = XTSwitch.decodeStatus(img) else {
-            readStage = "状态读取失败：该固件可能不含自定义开关协议"
-            support = .none
-            return false
-        }
-        support = .covert
-        ble.covertConfirmed = true
-        apply(st, channel: .covert)
-        ble.log(String(format: "%@ 读取成功，flags=0x%02X", channel.rawValue, st.flags))
         return true
     }
 
     private func apply(_ st: XTSwitch.Status, channel ch: Channel) {
-        channel = ch
-        status = st
         flags = st.flags
         intentFlags = st.flags
+        channel = ch
         support = ch == .v5 ? .v5 : .covert
         r79Unlocked = st.diagPatched
         readStage = "读取完成"
+        status = st
     }
 
     // MARK: 写开关
@@ -237,9 +281,18 @@ final class XTBoxEngine: ObservableObject {
         if channel == .v5 {
             frame = XTSwitch.buildSet(flags: [f])
         } else {
-            frame = XTSwitch.buildCovertSave(apTime: [1], apNumber: [1], driversSeat: [0], flags: [f])
+            guard channel == .covert, let settings = switchSettings else {
+                throw XTBLEError.unexpected("未读到盒子基础设置，请刷新后重试；本次未写入开关")
+            }
+            frame = XTSwitch.buildCovertSave(apTime: [settings.apTime], apNumber: [settings.apNumber],
+                                             driversSeat: [settings.driversSeat], flags: [f])
         }
-        _ = try await ble.request(frame: frame, expect: [(0x82, 0x01), (0x90, 0x00)])
+        do {
+            _ = try await ble.request(frame: frame, expect: [(0x82, 0x01), (0x90, 0x00)])
+        } catch XTBLEError.timeout {
+            // 部分网站兼容固件只执行保存、不返回 ACK；结果由随后纯查询确认，绝不重发保存。
+            ble.log("保存应答超时，正在回读盒子实际状态确认结果")
+        }
     }
 
     // MARK: 开关位映射（对齐镜像站 lib/xtbox-protocol.js 的 FLAG 表）
@@ -267,65 +320,99 @@ final class XTBoxEngine: ObservableObject {
 
     // MARK: 写开关
 
-    private var swBusy = false
-    private var swWant: UInt8?
+    private var writeRequestID: UUID?
+    private var swBusy: Bool { writeRequestID != nil }
 
-    /// 串行化写入：连点多个开关只会按"最新意图"重写一次，
-    /// 避免两次写并发打同一个 flags 字节、后写回读把前一次报成不一致（镜像站同样处理）。
-    private func applySwitches(_ target: UInt8) async {
-        swWant = target
-        if swBusy { return }
-        swBusy = true
-        defer { swBusy = false }
-        while let want = swWant {
-            swWant = nil
-            do {
-                try await sendFlags(want)
-                try? await Task.sleep(nanoseconds: 400_000_000)   // 给盒子留落盘时间再回读
-                await readState()
-                if flags == want {
-                    ble?.log(String(format: "回读一致 ✓ flags=0x%02X", flags))
-                } else {
-                    ble?.log(String(format: "回读 0x%02X ≠ 期望 0x%02X（该固件可能不支持这一位）", flags, want))
-                }
-            } catch {
-                ble?.log("写开关失败：\(error.localizedDescription)")
+    private var canStartSwitchWrite: Bool {
+        ble?.state == .ready && status != nil && !isReading && !swBusy
+            && pendingSwitch == nil && !allOffBusy
+            && otaState != .enteringOTA && otaState != .flashing
+            && otaState != .verifying && otaState != .rebooting
+    }
+
+    /// 用户写入串行执行；成功与否只看随后的设备回读，不把本地意图当作设备状态。
+    @discardableResult
+    private func applySwitches(_ target: UInt8) async -> Bool {
+        guard let ble, ble.state == .ready, status != nil, !swBusy else { return false }
+        let id = UUID()
+        let session = connectionID
+        writeRequestID = id
+        intentFlags = target
+        defer {
+            if writeRequestID == id {
+                writeRequestID = nil
+                intentFlags = flags
             }
         }
+        do {
+            try await sendFlags(target)
+            try await Task.sleep(nanoseconds: 400_000_000)
+            guard session == connectionID, writeRequestID == id, ble.state == .ready else { return false }
+            guard await readState() else {
+                if session == connectionID {
+                    readStage = "写入已发送，但回读未完成；请刷新确认实际状态"
+                    ble.log(readStage)
+                }
+                return false
+            }
+            guard session == connectionID, writeRequestID == id else { return false }
+            if flags == target {
+                ble.log(String(format: "回读一致 ✓ flags=0x%02X", flags))
+                return true
+            }
+            ble.log(String(format: "回读 0x%02X ≠ 期望 0x%02X（该固件可能不支持这一位）", flags, target))
+        } catch {
+            guard session == connectionID else { return false }
+            intentFlags = flags
+            readStage = "写开关失败：\(error.localizedDescription)"
+            ble.log(readStage)
+        }
+        return false
     }
 
     func toggle(_ id: String) async {
-        guard let mask = Self.flagMask(id) else { return }
-        let inverted = Self.isInverted(id)
-        var f = intentFlags
-        let on = inverted ? (f & mask) == 0 : (f & mask) != 0
-        f = on ? (f & ~mask) : (f | mask)
-        // 镜像站的便利处理：主动打开绿灯续行时，顺带把闸门使能打开，否则等于白开
-        if id == "GOG" && !on { f |= XTO.flagHWY }
-        intentFlags = f
+        guard canStartSwitchWrite, let mask = Self.flagMask(id) else { return }
+        let desiredOn = !Self.isSwitchOn(flags, id)
+        let session = connectionID
         pendingSwitch = id
-        await applySwitches(f)
-        pendingSwitch = nil
+        defer {
+            if session == connectionID { pendingSwitch = nil }
+        }
+        // 写入前再查询一次，基于盒子最新 flags 保留其它网站设置的无关位。
+        guard await readState(), session == connectionID else { return }
+        var target = flags
+        let setBit = desiredOn != Self.isInverted(id)
+        if setBit { target |= mask } else { target &= ~mask }
+        if id == "GOG", desiredOn { target |= XTO.flagHWY }
+        await applySwitches(target)
     }
 
     func allOff() async {
-        guard !allOffBusy else { return }
+        guard canStartSwitchWrite else { return }
+        let session = connectionID
         allOffBusy = true
-        defer { allOffBusy = false }
-        // 只留模式位：GOG_GATE(0x10) + GOG(0x08)。GOG 是反向位，置 1 才是关，
-        // 所以"关掉绿灯续行"要把它置 1；闸门使能留着不误清。
+        defer {
+            if session == connectionID { allOffBusy = false }
+        }
+        guard await readState(), session == connectionID else { return }
+        // 保持现有「保留模式位」语义，不改变 GOG / GOG_GATE 的模式选择。
         let keep = UInt8(XTO.flagHWY | XTO.flag3FDB38)
-        let f = UInt8(flags & keep)
-        intentFlags = f
-        await applySwitches(f)
-        ble?.log("全部关闭完成（保留模式位）")
+        if await applySwitches(flags & keep) {
+            ble?.log("全部关闭完成（保留模式位）")
+        }
     }
 
     func setR79Flag(_ bit: UInt8, on: Bool) async {
-        var f = intentFlags
-        if on { f |= bit } else { f &= ~bit }
-        intentFlags = f
-        await applySwitches(f)
+        guard canStartSwitchWrite, bit != 0, bit & ~XTO.flagAll == 0 else { return }
+        let session = connectionID
+        pendingSwitch = "R79"
+        defer {
+            if session == connectionID { pendingSwitch = nil }
+        }
+        guard await readState(), session == connectionID else { return }
+        var target = flags
+        if on { target |= bit } else { target &= ~bit }
+        await applySwitches(target)
     }
 
     /// 解除写通道锁定（中断后复位 OTA 状态，不发帧）

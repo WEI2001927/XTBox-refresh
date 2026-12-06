@@ -73,17 +73,23 @@ final class XTCont<T> {
 
 // MARK: - 串行写队列
 
+enum XTWriteRoute {
+    case data
+    case ota
+}
+
 final class XTWriteQueue {
 
-    private var items: [(Data, (Result<Void, Error>) -> Void)] = []
+    private var items: [(Data, XTWriteRoute, (Result<Void, Error>) -> Void)] = []
     private var currentToken: Int?
     private var tokenSeed = 0
     private(set) var busy = false
     /// 当前在飞 token，供 BLE 回调对齐
     private(set) var lastToken: Int = -1
 
-    func enqueue(_ data: Data, completion: @escaping (Result<Void, Error>) -> Void) {
-        items.append((data, completion))
+    func enqueue(_ data: Data, route: XTWriteRoute = .data,
+                 completion: @escaping (Result<Void, Error>) -> Void) {
+        items.append((data, route, completion))
         pump()
     }
 
@@ -99,7 +105,7 @@ final class XTWriteQueue {
         guard token == currentToken else { return }
         currentToken = nil
         var cb: ((Result<Void, Error>) -> Void)?
-        if !items.isEmpty { cb = items.removeFirst().1 }
+        if !items.isEmpty { cb = items.removeFirst().2 }
         busy = !items.isEmpty
         cb?(result)
         pump()
@@ -110,17 +116,17 @@ final class XTWriteQueue {
         items.removeAll()
         currentToken = nil
         busy = false
-        for (_, cb) in pending { cb(.failure(error)) }
+        for (_, _, cb) in pending { cb(.failure(error)) }
     }
 
-    var onNeedSend: ((Data, Int) -> Void)?
+    var onNeedSend: ((Data, XTWriteRoute, Int) -> Void)?
     var pendingCount: Int { items.count }
 
     private func pump() {
         guard currentToken == nil, let head = items.first else { return }
         guard let token = nextToken() else { return }
         busy = true
-        onNeedSend?(head.0, token)
+        onNeedSend?(head.0, head.1, token)
     }
 }
 
@@ -144,6 +150,9 @@ final class XTBoxBLE: NSObject, ObservableObject {
     private var peripheral: CBPeripheral?
     private var chars: [String: CBCharacteristic] = [:]
     private var notifyChars: [CBCharacteristic] = []
+    private var pendingCharacteristicServices = Set<ObjectIdentifier>()
+    private var pendingNotifyChars = Set<ObjectIdentifier>()
+    private var servicesDiscovered = false
     private let demux = XTRxDemux()
     private let writeQueue = XTWriteQueue()
 
@@ -152,7 +161,9 @@ final class XTBoxBLE: NSObject, ObservableObject {
     private var chunkRemaining: [Data] = []
     private var chunkChar: CBCharacteristic?
     private var chunkToken: Int?
-    private var chunkDone: ((Result<Void, Error>) -> Void)?
+    private var activeWriteToken: Int?
+    private var activeWriteChar: CBCharacteristic?
+    private var activeWriteType: CBCharacteristicWriteType = .withoutResponse
     private var wantReconnect = false
     private var reconnectTask: Task<Void, Never>?
     private var discoverStart: Date?
@@ -174,8 +185,8 @@ final class XTBoxBLE: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        writeQueue.onNeedSend = { [weak self] data, token in
-            self?.write(data, token: token)
+        writeQueue.onNeedSend = { [weak self] data, route, token in
+            self?.write(data, route: route, token: token)
         }
         central = CBCentralManager(delegate: self, queue: .main)
     }
@@ -258,6 +269,14 @@ final class XTBoxBLE: NSObject, ObservableObject {
     private func cleanupConnection() {
         chars.removeAll()
         notifyChars.removeAll()
+        pendingCharacteristicServices.removeAll()
+        pendingNotifyChars.removeAll()
+        servicesDiscovered = false
+        chunkRemaining.removeAll()
+        chunkChar = nil
+        chunkToken = nil
+        activeWriteToken = nil
+        activeWriteChar = nil
         demux.reset()
         writeQueue.reset(error: XTBLEError.disconnected)
         failAllWaiters(XTBLEError.disconnected)
@@ -268,7 +287,10 @@ final class XTBoxBLE: NSObject, ObservableObject {
     private func failAllWaiters(_ e: Error) {
         let all = waiters
         waiters.removeAll()
-        for (_, list) in all { for w in list { w.cb(.failure(e)) } }
+        var failed = Set<Int>()
+        for (_, list) in all {
+            for w in list where failed.insert(w.id).inserted { w.cb(.failure(e)) }
+        }
     }
 
     /// 断开/失败后自动重扫，最多 5 次；成功连上就清零
@@ -298,6 +320,8 @@ final class XTBoxBLE: NSObject, ObservableObject {
     }
 
     private func finishDiscoveryIfPossible() {
+        guard state == .discovering, servicesDiscovered,
+              pendingCharacteristicServices.isEmpty, pendingNotifyChars.isEmpty else { return }
         let need = [XTO.uuidDataWrite, XTO.uuidDataNotify]
         let hasData = need.allSatisfy { chars[$0] != nil }
         guard hasData else {
@@ -305,116 +329,149 @@ final class XTBoxBLE: NSObject, ObservableObject {
             log("⚠️ 还没对上数据通道，已发现特征：\(got.isEmpty ? "（空）" : got)")
             return
         }
+        guard chars[XTO.uuidDataNotify]?.isNotifying == true else {
+            state = .failed("数据通知订阅失败，请重新连接")
+            log("数据通知尚未订阅，暂缓读取状态")
+            return
+        }
         let hasOTA = chars[XTO.uuidOTAWrite] != nil || chars[XTO.uuidNUSRX] != nil
         state = .ready
         rescanTries = 0
         deviceName = peripheral?.name ?? ""
-        log("服务就绪，单次写入上限 \(maxWriteLength) 字节")
+        log("服务与通知就绪，单次写入上限 \(maxWriteLength) 字节")
         if !hasOTA {
             log("⚠️ 没发现 OTA 写入特征：能读状态/开关，但刷固件会失败（固件可能不是改造版）")
         }
     }
 
-    private func preferredWriteChar() -> CBCharacteristic? {
-        chars[XTO.uuidOTAWrite] ?? chars[XTO.uuidNUSRX] ?? chars[XTO.uuidDataWrite]
+    private func preferredWriteChar(route: XTWriteRoute) -> CBCharacteristic? {
+        let ids = route == .ota
+            ? [XTO.uuidOTAWrite, XTO.uuidDataWrite, XTO.uuidNUSRX]
+            : [XTO.uuidDataWrite, XTO.uuidNUSRX, XTO.uuidOTAWrite]
+        return ids.compactMap { chars[$0] }.first {
+            $0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse)
+        }
     }
 
     // MARK: 写
 
-    private func write(_ data: Data, token: Int) {
-        guard let p = peripheral, let ch = preferredWriteChar() else {
+    private func write(_ data: Data, route: XTWriteRoute, token: Int) {
+        guard let p = peripheral, let ch = preferredWriteChar(route: route) else {
             writeQueue.didFinishCurrent(token: token, result: .failure(XTBLEError.notReady))
             return
         }
         let type: CBCharacteristicWriteType = ch.properties.contains(.writeWithoutResponse)
             ? .withoutResponse : .withResponse
-        if data.count <= maxWriteLength {
+        let size = max(1, p.maximumWriteValueLength(for: type))
+        activeWriteToken = token
+        activeWriteChar = ch
+        activeWriteType = type
+        if data.count <= size {
             p.writeValue(data, for: ch, type: type)
             if type == .withoutResponse {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-                    self.writeQueue.didFinishCurrent(token: token, result: .success(()))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+                    self?.finishWrite(token: token, result: .success(()))
                 }
             }
         } else {
-            startChunkedWrite(data, token: token, char: ch)
+            chunkRemaining = stride(from: 0, to: data.count, by: size).map {
+                data.subdata(in: $0..<min($0 + size, data.count))
+            }
+            chunkChar = ch
+            chunkToken = token
+            sendNextChunk()
         }
-    }
-
-    private func startChunkedWrite(_ data: Data, token: Int, char: CBCharacteristic) {
-        let size = max(20, maxWriteLength)
-        chunkRemaining = stride(from: 0, to: data.count, by: size).map {
-            data.subdata(in: $0..<min($0 + size, data.count))
-        }
-        chunkChar = char
-        chunkToken = token
-        chunkDone = nil
-        sendNextChunk()
     }
 
     private func sendNextChunk() {
-        guard let p = peripheral, let ch = chunkChar, !chunkRemaining.isEmpty else {
+        guard let token = chunkToken, activeWriteToken == token else { return }
+        guard let p = peripheral, let ch = chunkChar else {
+            finishChunks(.failure(XTBLEError.disconnected))
+            return
+        }
+        guard !chunkRemaining.isEmpty else {
             finishChunks(.success(()))
             return
         }
         let head = chunkRemaining.removeFirst()
-        p.writeValue(head, for: ch, type: .withoutResponse)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { self.sendNextChunk() }
+        p.writeValue(head, for: ch, type: activeWriteType)
+        if activeWriteType == .withoutResponse {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+                guard let self, self.chunkToken == token else { return }
+                self.sendNextChunk()
+            }
+        }
+        // withResponse 分包由 didWriteValueFor 的确认推进。
     }
 
     private func finishChunks(_ result: Result<Void, Error>) {
-        let token = chunkToken ?? -1
+        guard let token = chunkToken else { return }
         chunkToken = nil
         chunkChar = nil
-        if let done = chunkDone {
-            chunkDone = nil
-            done(result)
-        }
+        chunkRemaining.removeAll()
+        finishWrite(token: token, result: result)
+    }
+
+    private func finishWrite(token: Int, result: Result<Void, Error>) {
+        guard activeWriteToken == token else { return }
+        activeWriteToken = nil
+        activeWriteChar = nil
         writeQueue.didFinishCurrent(token: token, result: result)
     }
 
     // MARK: 请求-应答
 
+    @MainActor
     func request(frame: [UInt8], expect: [(UInt8, UInt8)], timeoutMs: Int = 3000) async throws -> [UInt8] {
         guard state == .ready, peripheral != nil else { throw XTBLEError.notReady }
-        let data = Data(frame)
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            writeQueue.enqueue(data) { r in
-                cont.resume(with: r)
-            }
+        guard let inspected = XTFrame.inspect(frame) else {
+            throw XTBLEError.unexpected("发送帧格式错误")
         }
-        return try await awaitReply(expect, timeoutMs: timeoutMs)
-    }
-
-    /// 等任一条 expect 应答；超时走同一个 continuation，用 XTCont 防止二次 resume
-    private func awaitReply(_ expect: [(UInt8, UInt8)], timeoutMs: Int) async throws -> [UInt8] {
+        // 保存指令门禁只检查 TX；RX 状态页的相同偏移承载 rsv，而非 gate。
+        if XTFrame.isDangerousSaveBox(frame) {
+            dangerSeenCount += 1
+            dangerBlockedCount += 1
+            log("危险帧守卫拦下 TX 144/0")
+            throw XTBLEError.unexpected("保存指令已被门禁拦截")
+        }
+        let route: XTWriteRoute = inspected.cmd == XTO.Cmd.ota.rawValue ? .ota : .data
         let pairs = expect.isEmpty ? [(UInt8(0x00), UInt8(0x00))] : expect
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[UInt8], Error>) in
             waiterSeed += 1
             let id = waiterSeed
             let once = XTCont(cont)
-            let handler: (Result<[UInt8], Error>) -> Void = { r in once.resume(r) }
-            for e in pairs {
-                waiters["\(e.0):\(e.1)", default: []].append((id, handler))
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(max(50, timeoutMs))) { [weak self] in
+            let handler: (Result<[UInt8], Error>) -> Void = { [weak self] result in
                 self?.dropWaiters(id: id)
-                once.resume(.failure(XTBLEError.timeout))
+                once.resume(result)
+            }
+            // 先注册，再调用可同步发出通知的写队列。
+            for e in pairs {
+                let key = "\(e.0):\(e.1)"
+                if waiters[key]?.contains(where: { $0.id == id }) != true {
+                    waiters[key, default: []].append((id, handler))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(max(50, timeoutMs))) {
+                handler(.failure(XTBLEError.timeout))
+            }
+            log("TX \(frame.map { String(format: "%02X", $0) }.joined(separator: " "))")
+            writeQueue.enqueue(Data(frame), route: route) { result in
+                if case let .failure(error) = result { handler(.failure(error)) }
             }
         }
     }
 
     private func dropWaiters(id: Int) {
-        for (k, list) in waiters {
-            let kept = list.filter { $0.id != id }
+        for k in Array(waiters.keys) {
+            let kept = waiters[k, default: []].filter { $0.id != id }
             waiters[k] = kept.isEmpty ? nil : kept
         }
     }
 
     private func resolve(cmd: UInt8, sub: UInt8, payload: [UInt8]) {
         let key = "\(cmd):\(sub)"
-        guard var list = waiters[key], !list.isEmpty else { return }
-        let head = list.removeFirst()
-        waiters[key] = list.isEmpty ? nil : list
+        guard let head = waiters[key]?.first else { return }
+        // handler 清除全部备用 key，避免旧 waiter 吞掉后续请求的应答。
         head.cb(.success(payload))
     }
 
@@ -423,15 +480,7 @@ final class XTBoxBLE: NSObject, ObservableObject {
         for frame in demux.feed(bytes) {
             guard let ins = XTFrame.inspect(frame) else { continue }
             log("RX \(frame.map { String(format: "%02X", $0) }.joined(separator: " "))")
-            if XTFrame.isDangerousSaveBox(frame) {
-                dangerSeenCount += 1
-                dangerBlockedCount += 1
-                log(String(format: "危险帧守卫拦下 144/0（门控字节 0x%02X）", ins.gateBytes.last ?? 0))
-                continue
-            }
-            if ins.cmd == XTO.Cmd.box.rawValue, ins.sub == 0x00, let gate = ins.gateBytes.last {
-                log(String(format: "ℹ️ 144/0 门控字节 0x%02X（照官方逻辑放行）", gate))
-            }
+            // 接收帧交给调用方按页帧 / ACK / 授权应答协议解码。
             resolve(cmd: ins.cmd, sub: ins.sub, payload: ins.gateBytes)
         }
     }
@@ -513,20 +562,30 @@ extension XTBoxBLE: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard !userDisconnected, self.peripheral?.identifier == peripheral.identifier else { return }
-        for s in peripheral.services ?? [] {
-            peripheral.discoverCharacteristics(nil, for: s)
+        if let error {
+            state = .failed("服务发现失败：\(error.localizedDescription)")
+            return
         }
+        let services = peripheral.services ?? []
+        servicesDiscovered = true
+        pendingCharacteristicServices = Set(services.map { ObjectIdentifier($0) })
+        for s in services { peripheral.discoverCharacteristics(nil, for: s) }
+        finishDiscoveryIfPossible()
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
         guard !userDisconnected, self.peripheral?.identifier == peripheral.identifier else { return }
+        pendingCharacteristicServices.remove(ObjectIdentifier(service))
+        if let error { log("特征发现失败：\(error.localizedDescription)") }
         for c in service.characteristics ?? [] {
             let id = c.uuid.uuidString.lowercased()
             chars[id] = c
-            let isNotifyTarget = id == XTO.uuidOTANotify || id == XTO.uuidNUSTX
-            if isNotifyTarget || c.properties.contains(.notify) || c.properties.contains(.indicate) {
+            let isNotifyTarget = id == XTO.uuidDataNotify || id == XTO.uuidOTANotify || id == XTO.uuidNUSTX
+            if (isNotifyTarget || c.properties.contains(.notify) || c.properties.contains(.indicate)),
+               !notifyChars.contains(where: { $0 === c }) {
                 notifyChars.append(c)
+                pendingNotifyChars.insert(ObjectIdentifier(c))
                 peripheral.setNotifyValue(true, for: c)
             }
             if c.properties.contains(.writeWithoutResponse) {
@@ -536,18 +595,38 @@ extension XTBoxBLE: CBPeripheralDelegate {
         finishDiscoveryIfPossible()
     }
 
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        guard !userDisconnected, self.peripheral?.identifier == peripheral.identifier else { return }
+        pendingNotifyChars.remove(ObjectIdentifier(characteristic))
+        if let error { log("通知订阅失败 \(characteristic.uuid)：\(error.localizedDescription)") }
+        if state == .ready, characteristic.uuid.uuidString.lowercased() == XTO.uuidDataNotify,
+           !characteristic.isNotifying {
+            state = .failed("数据通知已停止，请重新连接")
+            failAllWaiters(XTBLEError.notReady)
+            return
+        }
+        finishDiscoveryIfPossible()
+    }
+
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
                     error: Error?) {
-        guard let d = characteristic.value else { return }
+        guard self.peripheral?.identifier == peripheral.identifier, error == nil,
+              let d = characteristic.value else { return }
         handleNotification(d)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
-        // 有应答写（withResponse）时靠这个回调推进队列；分块写自己管节奏
-        guard chunkToken == nil else { return }
-        let result: Result<Void, Error>
-        if let error = error { result = .failure(error) } else { result = .success(()) }
-        writeQueue.didFinishCurrent(token: writeQueue.lastToken, result: result)
+        guard self.peripheral?.identifier == peripheral.identifier,
+              let token = activeWriteToken, activeWriteChar === characteristic,
+              activeWriteType == .withResponse else { return }
+        if chunkToken == token {
+            if let error { finishChunks(.failure(error)) }
+            else { sendNextChunk() }
+        } else {
+            let result: Result<Void, Error> = error.map { .failure($0) } ?? .success(())
+            finishWrite(token: token, result: result)
+        }
     }
 }

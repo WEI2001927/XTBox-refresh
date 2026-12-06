@@ -355,7 +355,7 @@ struct SwitchItem: Identifiable {
     let desc: String
     var inverted = false       // 反向位：位清 0 才是"开"
     var needs: String? = nil   // 依赖位：没开会给出"不会生效"提示
-    var specialFw = false     // 需要改造固件才解锁（V3 / EAP 实验版等都算，不在这里点名）
+    var specialFw = false     // 需要设备固件支持，实际效果依设备与车辆条件确认
 }
 
 // MARK: - 主界面
@@ -409,6 +409,20 @@ struct ContentView: View {
         }
     }
 
+    /// 锚点穿过 ScrollView 汇总到固件卡，浮层不参与正文布局。
+    private enum FirmwareAnchor: Hashable {
+        case trigger(FirmwarePopup), viewport, reminder
+    }
+
+    private struct FirmwareAnchorPreferenceKey: PreferenceKey {
+        static let defaultValue: [FirmwareAnchor: Anchor<CGRect>] = [:]
+
+        static func reduce(value: inout [FirmwareAnchor: Anchor<CGRect>],
+                           nextValue: () -> [FirmwareAnchor: Anchor<CGRect>]) {
+            value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+        }
+    }
+
     @State private var fwPopup: FirmwarePopup?
     @State private var flashAgree = false
     @State private var localFirmware: [URL] = []
@@ -423,7 +437,7 @@ struct ContentView: View {
         _tab = State(initialValue: initialTab)
     }
 
-    /// 开关表：文案与顺序逐条对齐镜像站 app.js 的 SW_DEFS
+    /// 开关标识与顺序对齐镜像站 app.js 的 SW_DEFS，支持说明以当前设备为准。
     private static let switchDefs: [SwitchItem] = [
         SwitchItem(id: "AP_293",    label: "0x293 全程 AP", desc: "自动变道 / AP 注入"),
         SwitchItem(id: "TLSSC_3FD", label: "0x3FD 红绿灯启停", desc: "交通灯识别启停"),
@@ -434,30 +448,18 @@ struct ContentView: View {
                    desc: "固件闸门位，绿灯催起步的前置条件；不开则绿灯永不催"),
         SwitchItem(id: "DND",       label: "0x3C2 免打扰", desc: "方向盘滚轮抑制"),
         SwitchItem(id: "EAP",       label: "EAP 界面层级注入",
-                   desc: "需改造固件：启用界面层级注入与自动泊车；0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。",
+                   desc: "需固件支持：启用界面层级注入与自动泊车；0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。",
                    specialFw: true),
         SwitchItem(id: "SUMMON",    label: "召唤解锁",
-                   desc: "需改造固件，并同时启用 EAP；通过 0x3FD mux1 清 b19。",
+                   desc: "需固件支持，并同时启用 EAP；通过 0x3FD mux1 清 b19。",
                    specialFw: true)
     ]
 
-    /// 开关一律全部显示；能不能拨由「当前所选固件是否解锁」决定。
-    /// 镜像站是直接隐藏（visibleSwDefs），隐藏后用户根本不知道有这两个功能，
-    /// 所以这里反过来：常显 + 上锁标注，告诉他刷哪版固件能解锁。
+    /// 七项常显；状态取当前连接回读，操作取已确认的设备读写通道。
     private var visibleSwitches: [SwitchItem] { Self.switchDefs }
 
-    /// 镜像站 visibleSwDefs 的判定口径，改用来算"解锁没解锁"：
-    ///   EAP / SUMMON：固件 id 含 _eap（V3 家族的 _eap331_* 也算，所以 V3 同样解锁）
-    ///   GOG：含 _eap / _autopark / gog 之一
-    private func fwUnlocked(_ sw: SwitchItem) -> Bool {
-        guard sw.specialFw else { return true }
-        let fwId = engine.selectedFirmware?.id ?? ""
-        let isEap = fwId.contains("_eap")
-        switch sw.id {
-        case "EAP", "SUMMON": return isEap
-        case "GOG":           return isEap || fwId.contains("_autopark") || fwId.contains("gog")
-        default:              return true
-        }
+    private var switchProtocolConfirmed: Bool {
+        engine.channel == .v5 || engine.channel == .covert
     }
 
     var body: some View {
@@ -708,6 +710,7 @@ struct ContentView: View {
 
     private var switchBadge: String {
         if ble.state != .ready { return engine.isReading ? engine.readStage : "未连接" }
+        if engine.status == nil { return engine.isReading ? "正在读取" : "状态未同步" }
         switch engine.channel {
         case .v5:     return "v5 通道"
         case .covert: return "144/0 隐道"
@@ -720,7 +723,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 10) {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("连上盒子后，这里会列出可开/关的功能，勾选即时写入盒子并自动回读校验。不必重新刷固件即可改开关；用「解锁版」固件时开关不受授权限制。")
+                        Text("连接盒子并同步状态后，可操作下列开关。写入后会自动回读校验，界面以盒子实际返回的状态为准。")
                             .appFont(13)
                             .foregroundStyle(Theme.dim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -733,14 +736,14 @@ struct ContentView: View {
                             }
                         }
 
-                        if visibleSwitches.contains(where: { !fwUnlocked($0) }) {
-                            Text("带 🔒 的行要刷改造固件才解锁：到「固件」页换一版改造固件刷进去，回来锁就开了。")
+                        if visibleSwitches.contains(where: { $0.specialFw }) {
+                            Text("标注「需固件支持」的功能是否生效，取决于盒子当前固件及车辆条件。待刷文件的选择不代表设备已支持；状态读回一致也不等于功能效果已通过实车验证。")
                                 .appFont(12)
                                 .foregroundStyle(Theme.dim)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.top, 10)
                         }
-                        Text("开关改动会立即写入盒子。写入后自动回读校验，回读一致才算成功。")
+                        Text("开关改动会立即写入盒子。写入后自动回读校验，回读一致表示设置位已同步。")
                             .appFont(12)
                             .foregroundStyle(Theme.dim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -774,7 +777,8 @@ struct ContentView: View {
                     Text(engine.allOffBusy ? "正在关闭…" : "全部关闭（保留模式位）")
                 }
                 .buttonStyle(SecondaryButtonStyle())
-                .disabled(ble.state != .ready || deviceOperationBusy || otaBusy)
+                .disabled(ble.state != .ready || engine.status == nil || !switchProtocolConfirmed
+                          || deviceOperationBusy || otaBusy)
             }
             .frame(maxHeight: .infinity, alignment: .top)
         }
@@ -782,10 +786,10 @@ struct ContentView: View {
 
     private func switchRow(_ sw: SwitchItem) -> some View {
         let connected = ble.state == .ready
-        let locked = !fwUnlocked(sw)
-        let on = connected && !locked && XTBoxEngine.isSwitchOn(engine.intentFlags, sw.id)
-        let unmet = connected && !locked && (sw.needs != nil) && on
-            && !XTBoxEngine.isSwitchOn(engine.intentFlags, sw.needs ?? "")
+        let known = connected && engine.status != nil
+        let on = known && XTBoxEngine.isSwitchOn(engine.flags, sw.id)
+        let unmet = known && (sw.needs != nil) && on
+            && !XTBoxEngine.isSwitchOn(engine.flags, sw.needs ?? "")
         let busy = engine.pendingSwitch == sw.id
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
@@ -793,13 +797,19 @@ struct ContentView: View {
                     .appFont(15, weight: .medium)
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
-                if locked {
-                    Text("🔒 需改造固件")
+                if sw.specialFw {
+                    Text("需固件支持")
                         .appFont(12, weight: .medium)
                         .foregroundStyle(Theme.warn)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(Theme.warnBg))
+                }
+                if !known {
+                    Text(engine.isReading ? "正在读取" : "状态未同步")
+                        .appFont(12, weight: .medium)
+                        .foregroundStyle(Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(sw.desc)
                     .appFont(12)
@@ -817,23 +827,31 @@ struct ContentView: View {
                 Task { await engine.toggle(sw.id) }
             } label: {
                 ZStack {
-                    SwitchPill(isOn: on)
-                        .opacity(connected && !locked ? 1 : 0.55)
+                    if known {
+                        SwitchPill(isOn: on)
+                    } else {
+                        Capsule()
+                            .fill(Theme.lineSoft)
+                            .overlay(Text("—").appFont(13, weight: .medium).foregroundStyle(Theme.dim))
+                            .frame(width: 44, height: 26)
+                    }
                     if busy { ProgressView().tint(Theme.text) }
                 }
                 .frame(width: 52, height: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!connected || locked || deviceOperationBusy || otaBusy)
+            .disabled(!known || !switchProtocolConfirmed || deviceOperationBusy || otaBusy)
             .accessibilityLabel(sw.label)
-            .accessibilityValue(!connected ? "未连接，状态未知" : (locked ? "需改造固件" : (on ? "开启" : "关闭")))
+            .accessibilityValue(!connected ? "未连接，状态未知"
+                                : (!known ? (engine.isReading ? "正在读取，状态未知" : "状态未同步，状态未知")
+                                   : (on ? "开启" : "关闭")))
             .accessibilityHint(sw.desc)
         }
         .padding(.vertical, 12)
         .padding(.horizontal, 8)
         .background(unmet ? Theme.warnBg.opacity(0.55)
-                    : (locked ? Theme.card2.opacity(0.6) : Color.clear))
+                    : (sw.specialFw ? Theme.card2.opacity(0.6) : Color.clear))
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
@@ -973,47 +991,91 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .layoutPriority(1)
+                    .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
+                        [.reminder: $0]
+                    }
+            }
+        }
+        // 放在 Card 的裁剪与 ScrollView 之外；下边界停在常显提醒上方。
+        .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
+            GeometryReader { geometry in
+                if let popup = fwPopup,
+                   let trigger = anchors[.trigger(popup)],
+                   let viewport = anchors[.viewport],
+                   let reminder = anchors[.reminder] {
+                    let triggerBounds = geometry[trigger]
+                    let viewportBounds = geometry[viewport]
+                    let top = triggerBounds.maxY + 6
+                    let availableHeight = max(0, geometry[reminder].minY - 10 - top)
+                    // 正文保持互锁，只为当前露出的入口恢复收起操作。
+                    if popup != .selection,
+                       triggerBounds.minY >= viewportBounds.minY - 1,
+                       triggerBounds.maxY <= viewportBounds.maxY + 1 {
+                        Button { closeFwPopup() } label: {
+                            Color.clear.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .frame(width: triggerBounds.width, height: triggerBounds.height)
+                        .offset(x: triggerBounds.minX, y: triggerBounds.minY)
+                        .accessibilityLabel("关闭\(popup.title)弹窗")
+                    }
+                    // 滚动定位完成前不把浮层画到入口或可视区之外。
+                    if (popup == .selection || triggerBounds.minY >= viewportBounds.minY - 1),
+                       availableHeight >= 76 {
+                        fwPopupPanel(popup) {
+                            switch popup {
+                            case .selection: fwSelectionContent
+                            case .preflight: fwPreflightDetails
+                            case .options: fwOptionsDetails
+                            case .notes:
+                                Text(engine.selectedFirmware?.note ?? "暂无固件说明")
+                                    .appFont(12)
+                                    .foregroundStyle(Theme.textBody)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .id(popup)
+                        .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2))
+                        .frame(maxHeight: min(AppLayout.firmwareListHeight, availableHeight), alignment: .top)
+                        .offset(x: AppLayout.cardInset, y: top)
+                    }
+                }
             }
         }
     }
 
-    /// 选择器和底部提醒留在滚动区外；详情共用一个有边界的局部弹窗。
-    /// 隐藏滚动条但保留溢出滚动，换固件时回到内容顶部。
+    /// 选择器和底部提醒留在滚动区外；卡级浮层紧接各自入口下沿。
+    /// 额外滚动余量只加在正文末尾，不改变任何下方条目的相对位置。
     private var fwScrollArea: some View {
-        ZStack(alignment: .top) {
-            ScrollView(.vertical, showsIndicators: false) {
-                fwLowerBlock
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 4)
-                    .onContentHeightChange { height in
-                        if abs(firmwareContentHeight - height) > 0.5 { firmwareContentHeight = height }
-                    }
-            }
-            .frame(minHeight: 0, maxHeight: .infinity)
-            .id(engine.selectedFirmware?.id)
-            .allowsHitTesting(fwPopup == nil)
-            .accessibilityHidden(fwPopup != nil)
-
-            if let popup = fwPopup {
-                GeometryReader { geometry in
-                    fwPopupPanel(popup) {
-                        switch popup {
-                        case .selection: fwSelectionContent
-                        case .preflight: fwPreflightDetails
-                        case .options: fwOptionsDetails
-                        case .notes:
-                            Text(engine.selectedFirmware?.note ?? "暂无固件说明")
-                                .appFont(12)
-                                .foregroundStyle(Theme.textBody)
-                                .fixedSize(horizontal: false, vertical: true)
+        ScrollViewReader { scrollProxy in
+            GeometryReader { viewport in
+                ScrollView(.vertical, showsIndicators: false) {
+                    fwLowerBlock
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 4)
+                        .onContentHeightChange { height in
+                            if abs(firmwareContentHeight - height) > 0.5 { firmwareContentHeight = height }
+                        }
+                        .padding(.bottom, fwPopup != nil && fwPopup != .selection ? viewport.size.height : 0)
+                }
+                .frame(minHeight: 0, maxHeight: .infinity)
+                .id(engine.selectedFirmware?.id)
+                .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
+                    [.viewport: $0]
+                }
+                .allowsHitTesting(fwPopup == nil)
+                .accessibilityHidden(fwPopup != nil)
+                .onChange(of: fwPopup) { popup in
+                    guard let popup, popup != .selection else { return }
+                    // 等末尾余量参与布局后再定位，靠后的参数入口也能留出面板空间。
+                    DispatchQueue.main.async {
+                        guard fwPopup == popup else { return }
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                            scrollProxy.scrollTo(popup, anchor: .top)
                         }
                     }
-                    .id(popup)
-                    .frame(maxHeight: min(AppLayout.firmwareListHeight, geometry.size.height))
-                    .frame(maxWidth: .infinity, alignment: .top)
                 }
-                .zIndex(1)
             }
         }
         .frame(minHeight: 0, maxHeight: firmwareContentHeight > 0 ? firmwareContentHeight : .infinity)
@@ -1073,6 +1135,9 @@ struct ContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
+            [.trigger(.selection): $0]
+        }
         .disabled(otaBusy)
         .accessibilityLabel(sel.map { "当前固件：\($0.url?.lastPathComponent ?? $0.label)" } ?? "未选择固件")
         .accessibilityValue(fwPopup == .selection ? "列表已展开" : "列表已收起")
@@ -1110,6 +1175,11 @@ struct ContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .id(FirmwarePopup.preflight)
+        .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
+            [.trigger(.preflight): $0]
+        }
+        .accessibilityValue(fwPopup == .preflight ? "已展开" : "已收起")
         .accessibilityHint("点按查看预检详情弹窗")
     }
 
@@ -1142,19 +1212,19 @@ struct ContentView: View {
             fwPreflightSection
 
             if let fw = sel, !fw.note.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(fw.note)
-                        .appFont(12)
-                        .foregroundStyle(Theme.textBody)
-                        .lineLimit(2)
-                    Button("展开完整说明") {
-                        toggleFwPopup(.notes)
-                    }
-                    .appFont(12, weight: .medium)
-                    .foregroundStyle(Theme.accent2)
-                    .frame(minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+                Button("展开说明") {
+                    toggleFwPopup(.notes)
                 }
+                .buttonStyle(.plain)
+                .appFont(12, weight: .medium)
+                .foregroundStyle(Theme.accent2)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+                .id(FirmwarePopup.notes)
+                .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
+                    [.trigger(.notes): $0]
+                }
+                .accessibilityValue(fwPopup == .notes ? "已展开" : "已收起")
             }
 
             Button("选择固件文件（.bin）") {
@@ -1197,6 +1267,11 @@ struct ContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .id(FirmwarePopup.options)
+        .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
+            [.trigger(.options): $0]
+        }
+        .accessibilityValue(fwPopup == .options ? "已展开" : "已收起")
         .accessibilityHint("点按打开刷写参数弹窗")
     }
 

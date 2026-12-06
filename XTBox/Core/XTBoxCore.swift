@@ -213,6 +213,26 @@ enum XTSwitch {
         let data: [UInt8]
     }
 
+    /// 144/1 应答中的原有设置；隐道查询和保存均沿用，不由 App 默认值覆盖。
+    struct Settings {
+        let apTime: UInt8
+        let apNumber: UInt8
+        let driversSeat: UInt8
+
+        init() {
+            apTime = 1
+            apNumber = 1
+            driversSeat = 0
+        }
+
+        init?(_ payload: [UInt8]) {
+            guard payload.count >= 8 else { return nil }
+            apTime = payload[4]
+            apNumber = payload[5]
+            driversSeat = (payload[7] >> 6) & 0x03
+        }
+    }
+
     enum DecodeError: LocalizedError {
         case badLength(Int, Int)
         case badTag(UInt8, UInt8)
@@ -373,21 +393,30 @@ enum XTSwitch {
         return .success(v)
     }
 
-    static func image(from pages: [Page?]) -> [UInt8]? {
-        var seg: [Int: [UInt8]] = [:]
-        var total = 0
-        for pg in pages {
-            guard let pg, pg.data.count == XTO.swPageData else { continue }
-            seg[pg.page] = pg.data
-            total = max(total, pg.pages)
+    static func image(from pages: [Page?], requiredPageCount: Int? = nil) -> [UInt8]? {
+        var segments: [Int: [UInt8]] = [:]
+        var total: Int?
+        var version: Int?
+        for entry in pages {
+            guard let page = entry, page.data.count == XTO.swPageData,
+                  (1...XTO.swPagesMax).contains(page.pages),
+                  (0..<page.pages).contains(page.page), page.ver == XTO.swProtoVer,
+                  total == nil || total == page.pages,
+                  version == nil || version == page.ver else { return nil }
+            if let existing = segments[page.page], existing != page.data { return nil }
+            total = page.pages
+            version = page.ver
+            segments[page.page] = page.data
         }
-        guard total > 0 else { return nil }
-        var img: [UInt8] = []
-        for i in 0..<total {
-            guard let s = seg[i] else { return nil }
-            img.append(contentsOf: s)
+        guard let total else { return nil }
+        let count = requiredPageCount ?? total
+        guard count > 0, count <= total else { return nil }
+        var image: [UInt8] = []
+        for index in 0..<count {
+            guard let segment = segments[index] else { return nil }
+            image.append(contentsOf: segment)
         }
-        return img
+        return image
     }
 
     static func decodeStatus(_ img: [UInt8]) -> Status? {

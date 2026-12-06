@@ -21,6 +21,24 @@ jobs:
       - name: List project (diagnostics)
         run: xcodebuild -list -project XTBox.xcodeproj
 
+      - name: Regression test actual switch engine and BLE queue
+        run: |
+          set -euo pipefail
+          mkdir -p check/regressions
+          xcrun swiftc -swift-version 5 -parse-as-library \
+            XTBox/Core/XTBoxCore.swift \
+            XTBox/Core/XTFirmwareCatalog.swift \
+            XTBox/Core/XTBoxEngine.swift \
+            tools/switch_sync_regression.swift \
+            -o check/regressions/switch-sync
+          check/regressions/switch-sync
+          xcrun swiftc -swift-version 5 -parse-as-library \
+            XTBox/Core/XTBoxCore.swift \
+            XTBox/Core/XTBoxBLE.swift \
+            tools/ble_reply_regression.swift \
+            -o check/regressions/ble-reply
+          check/regressions/ble-reply
+
       - name: Build (no signing)
         run: |
           xcodebuild \

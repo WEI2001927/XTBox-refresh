@@ -127,6 +127,28 @@ ADDED = [
 ]
 
 
+# 有意修订的检查点：保留原文来源，同时允许本轮明确替换的新文案。
+# 不跳过检查、不减少检查点；匹配替换项会单独显示 REVISED，避免冒称逐字一致。
+REVISED_TEXT = {
+    "服务就绪，单次写入上限 ": "服务与通知就绪，单次写入上限 ",
+    "危险帧守卫拦下 144/0（门控字节 ": "危险帧守卫拦下 TX 144/0",
+    "ℹ️ 144/0 门控字节 0x%02X（照官方逻辑放行）": "保存指令已被门禁拦截",
+    "连上盒子后，这里会列出可开/关的功能，勾选即时写入盒子并自动回读校验。": "连接盒子并同步状态后，可操作下列开关。写入后会自动回读校验，界面以盒子实际返回的状态为准。",
+    "带 🔒 的行要刷改造固件才解锁：到「固件」页换一版改造固件刷进去，回来锁就开了。": "标注「需固件支持」的功能是否生效，取决于盒子当前固件及车辆条件。待刷文件的选择不代表设备已支持；状态读回一致也不等于功能效果已通过实车验证。",
+    "开关改动会立即写入盒子。写入后自动回读校验，回读一致才算成功。": "开关改动会立即写入盒子。写入后自动回读校验，回读一致表示设置位已同步。",
+    "展开完整说明": "展开说明",
+}
+
+
+def match_text(blob, text):
+    if text.encode("utf-8") in blob:
+        return True, "FOUND  ", text
+    replacement = REVISED_TEXT.get(text)
+    if replacement and replacement.encode("utf-8") in blob:
+        return True, "REVISED", text + " → " + replacement
+    return False, "MISSING", text
+
+
 def main():
     ipa = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_IPA
     if not os.path.exists(ipa):
@@ -144,8 +166,8 @@ def main():
         if group != last_group:
             print(f"\n[{group}]")
             last_group = group
-        found = text.encode("utf-8") in blob
-        print(f"  {'FOUND  ' if found else 'MISSING'}  {text}")
+        found, verdict, description = match_text(blob, text)
+        print(f"  {verdict}  {description}")
         if found:
             ok += 1
         else:
@@ -161,8 +183,8 @@ def main():
     print("\n[镜像站对齐]")
     m_ok = m_miss = 0
     for group, text in MIRROR:
-        found = text.encode("utf-8") in blob
-        print(f"  {'FOUND  ' if found else 'MISSING'}  [{group}] {text}")
+        found, verdict, description = match_text(blob, text)
+        print(f"  {verdict}  [{group}] {description}")
         if found:
             m_ok += 1
         else:
@@ -180,6 +202,7 @@ def main():
     for group, text, new in RELABELED:
         print(f"  RELABELED  {text}  →  {new}")
 
+    print("\nREVISED 为上方明确列出的有意修订检查点，不表示与原版或镜像站逐字一致。")
     print(f"\n汇总：原版语料 {ok}/{ok + miss}   镜像站文案 {m_ok}/{m_ok + m_miss}   新增文案 {a_ok}/{a_ok + a_miss}")
     return 0 if (miss == 0 and m_miss == 0 and a_miss == 0) else 1
 
