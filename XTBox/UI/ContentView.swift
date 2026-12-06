@@ -955,22 +955,33 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 10) {
                 fwSelectRow
                 fwScrollArea
+
+                // 独立保留提醒的完整高度，固件内容变化只影响上方滚动区。
+                Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
+                    .appFont(12)
+                    .foregroundStyle(Theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
             }
         }
     }
 
-    /// 选择器固定在卡顶，下面的预检 / 说明 / 刷写在卡内小窗里滚 —— 整页仍然不滚，
-    /// 但字不会被页面底边裁掉，小屏也能看全。
+    /// 选择器和底部提醒留在滚动区外；预检 / 说明 / 刷写占用中间剩余空间。
+    /// 按自然高度测量内容，换固件时重建滚动区，避免沿用上一份的滚动位置。
     private var fwScrollArea: some View {
         ZStack(alignment: .top) {
             ScrollView(.vertical, showsIndicators: true) {
                 fwLowerBlock
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 4)
                     .onContentHeightChange { height in
                         if abs(firmwareContentHeight - height) > 0.5 { firmwareContentHeight = height }
                     }
             }
             .frame(minHeight: 0, maxHeight: .infinity)
+            .id(engine.selectedFirmware?.id)
             .allowsHitTesting(!fwDrawerOpen)
             .accessibilityHidden(fwDrawerOpen)
 
@@ -1216,10 +1227,6 @@ struct ContentView: View {
             Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
                 .appFont(12)
                 .foregroundStyle(Theme.dim)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
-                .appFont(12)
-                .foregroundStyle(Theme.warn)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
