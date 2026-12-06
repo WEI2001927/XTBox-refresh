@@ -158,6 +158,8 @@ final class XTBoxBLE: NSObject, ObservableObject {
     private var discoverStart: Date?
     private var seenNames: [String] = []
     private var pendingScan = false
+    private var scanRequestID = UUID()
+    private var userDisconnected = false
     private var rescanTries = 0
     private var skipLogged = 0
 
@@ -196,6 +198,9 @@ final class XTBoxBLE: NSObject, ObservableObject {
     // MARK: 扫描 / 断开
 
     func startScan() {
+        userDisconnected = false
+        scanRequestID = UUID()
+        let requestID = scanRequestID
         pendingScan = true
         guard central.state == .poweredOn else {
             switch central.state {
@@ -215,13 +220,19 @@ final class XTBoxBLE: NSObject, ObservableObject {
                                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         // 8 秒还没连上就把"为啥没搜到"写进日志，省得瞎猜
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, self.state == .scanning else { return }
+            guard let self, self.state == .scanning, self.scanRequestID == requestID else { return }
+            self.central.stopScan()
+            self.state = .failed("没找到小特盒子")
             self.log("⚠️ 8 秒没搜到 XiaoteBox：确认盒子已上电、别被另一台手机占着、距离 3 米内；扫描到的设备名已列在上面")
             self.log("已扫到的设备：\(self.seenNames.isEmpty ? "（一个都没有，蓝牙可能被系统限制）" : self.seenNames.joined(separator: "、"))")
         }
     }
 
     func disconnect() {
+        userDisconnected = true
+        scanRequestID = UUID()
+        pendingScan = false
+        central.stopScan()
         wantReconnect = false
         reconnectTask?.cancel()
         if let p = peripheral { central.cancelPeripheralConnection(p) }
@@ -262,14 +273,15 @@ final class XTBoxBLE: NSObject, ObservableObject {
 
     /// 断开/失败后自动重扫，最多 5 次；成功连上就清零
     private func rescanSoon(after seconds: Double) {
-        guard !wantReconnect else { return }         // OTA 有自己的重连流程
+        guard !wantReconnect, !userDisconnected else { return } // OTA 重连与用户主动断开另行处理
         guard rescanTries < 5 else {
             log("自动重扫已停（连续 5 次没连上）：点「选择盒子并连接」再试")
             return
         }
         rescanTries += 1
+        let requestID = scanRequestID
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            guard let self, self.state != .ready else { return }
+            guard let self, self.state != .ready, self.scanRequestID == requestID else { return }
             self.startScan()
         }
     }
@@ -443,6 +455,7 @@ extension XTBoxBLE: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard state == .scanning, !userDisconnected else { return }
         let local = advertisementData[CBAdvertisementDataLocalNameKey] as? String
         let name = peripheral.name ?? local ?? ""
         let shown = name.isEmpty ? "（无名）\(peripheral.identifier.uuidString.prefix(8))" : name
@@ -464,6 +477,10 @@ extension XTBoxBLE: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard !userDisconnected, self.peripheral?.identifier == peripheral.identifier else {
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
         log("已连接，正在发现服务…")
         state = .discovering
         discoverStart = Date()
@@ -472,6 +489,7 @@ extension XTBoxBLE: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard !userDisconnected, self.peripheral?.identifier == peripheral.identifier else { return }
         let why = error?.localizedDescription ?? "未知"
         state = .failed("连接失败：\(why)")
         log("连接失败：\(why)")
@@ -481,6 +499,7 @@ extension XTBoxBLE: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
+        guard self.peripheral?.identifier == peripheral.identifier else { return }
         log("连接已断开\(error.map { "：\($0.localizedDescription)" } ?? "")")
         cleanupConnection()
         scheduleReconnect()
@@ -493,6 +512,7 @@ extension XTBoxBLE: CBCentralManagerDelegate {
 extension XTBoxBLE: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard !userDisconnected, self.peripheral?.identifier == peripheral.identifier else { return }
         for s in peripheral.services ?? [] {
             peripheral.discoverCharacteristics(nil, for: s)
         }
@@ -500,6 +520,7 @@ extension XTBoxBLE: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
+        guard !userDisconnected, self.peripheral?.identifier == peripheral.identifier else { return }
         for c in service.characteristics ?? [] {
             let id = c.uuid.uuidString.lowercased()
             chars[id] = c

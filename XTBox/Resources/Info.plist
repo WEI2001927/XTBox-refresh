@@ -27,14 +27,14 @@
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>需要蓝牙连接 XT 盒子，用于读取开关状态与刷写固件。</string>
+	<string>需要蓝牙连接 小特盒子，用于读取开关状态与刷写固件。</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>需要蓝牙连接 XT 盒子，用于读取开关状态与刷写固件。</string>
+	<string>需要蓝牙连接 小特盒子，用于读取开关状态与刷写固件。</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>XT 盒子固件</string>
+			<string>小特盒子固件</string>
 			<key>LSHandlerRank</key>
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
@@ -68,7 +68,7 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>XT 盒子固件</string>
+			<string>小特盒子固件</string>
 			<key>UTTypeIdentifier</key>
 			<string>cn.yige5d.xt.firmware</string>
 			<key>UTTypeTagSpecification</key>

@@ -104,7 +104,16 @@ final class XTBoxEngine: ObservableObject {
             .sink { [weak self] st in
                 guard let self else { return }
                 if st == .ready {
-                    Task { await self.readState() }
+                    let wasWaitingForReboot = self.otaState == .rebooting
+                    Task {
+                        await self.readState()
+                        if wasWaitingForReboot, self.otaState == .rebooting,
+                           self.ble?.state == .ready {
+                            self.rebootWatchdog?.cancel()
+                            self.setOtaState(.idle, "小特盒子已重新连接")
+                            self.ble?.log("小特盒子已重新连接，刷写锁定已解除")
+                        }
+                    }
                 }
             }
             .store(in: &bag)

@@ -23,6 +23,7 @@ enum Theme {
     static let dim       = Color(hex: 0x8B9CB0)
     static let dimSoft   = Color(hex: 0x6B7C90)
     static let accent    = Color(hex: 0x3B82F6)
+    static let button    = Color(hex: 0x2563EB)   // 白字对比度约 5.17:1
     static let accent2   = Color(hex: 0x60A5FA)
     static let ok        = Color(hex: 0x22C55E)
     static let okBg      = Color(hex: 0x0F2A1B)
@@ -44,22 +45,51 @@ extension Color {
     }
 }
 
+// MARK: - 屏幕适配
+
+private enum AppLayout {
+    static let pageInset: CGFloat = 16
+    static let cardInset: CGFloat = 16
+    static let minimumHitSize: CGFloat = 44
+    static let firmwareListHeight: CGFloat = 288
+}
+
+private struct ScaledAppFont: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    let weight: Font.Weight
+    let design: Font.Design
+
+    init(size: CGFloat, weight: Font.Weight, design: Font.Design) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        self.weight = weight
+        self.design = design
+    }
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: weight, design: design))
+    }
+}
+
+private extension View {
+    func appFont(_ size: CGFloat, weight: Font.Weight = .regular,
+                 design: Font.Design = .default) -> some View {
+        modifier(ScaledAppFont(size: size, weight: weight, design: design))
+    }
+}
+
 // MARK: - 基础组件
 
 struct Card<Content: View>: View {
     let title: String
     let badge: String?
-    /// true 时允许卡内内容（抽屉浮层）溢出到卡外，不裁剪
-    var allowsOverflow: Bool = false
     /// true 时这张卡吃满页面剩下的高度（内部自己开小窗口滚）
     var fillsHeight: Bool = false
     private let content: () -> Content
 
-    init(title: String, badge: String? = nil, allowsOverflow: Bool = false,
+    init(title: String, badge: String? = nil,
          fillsHeight: Bool = false, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.badge = badge
-        self.allowsOverflow = allowsOverflow
         self.fillsHeight = fillsHeight
         self.content = content
     }
@@ -68,12 +98,18 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .appFont(16, weight: .semibold)
                     .foregroundStyle(Theme.text)
-                Spacer()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
                 if let badge {
                     Text(badge)
-                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityLabel(badge)
+                        .appFont(12, weight: .medium)
                         .foregroundStyle(Theme.dim)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -84,20 +120,19 @@ struct Card<Content: View>: View {
             }
             content()
         }
-        .frame(maxHeight: fillsHeight ? CGFloat.infinity : nil, alignment: .top)
-        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: fillsHeight ? CGFloat.infinity : nil, alignment: .top)
+        .padding(AppLayout.cardInset)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
         .overlay(
             RoundedRectangle(cornerRadius: 12).stroke(Theme.line, lineWidth: 1)
         )
-        // 负 inset = 放大裁剪区：圆角照旧由上面的 RoundedRectangle 背景负责，
-        // 但内容（展开的抽屉）可以溢出卡外盖住下面的东西。
-        .clipShape(RoundedRectangle(cornerRadius: 12).inset(by: allowsOverflow ? -1200 : 0))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 
 /// 可折叠抽屉卡片：标题行整行可点，默认收起，展开后才渲染内容
 struct DrawerCard<Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
     let badge: String?
     @Binding var isOpen: Bool
@@ -114,36 +149,40 @@ struct DrawerCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: isOpen ? 10 : 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) { isOpen.toggle() }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { isOpen.toggle() }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title)
-                        .font(.system(size: 15, weight: .semibold))
+                        .appFont(15, weight: .semibold)
                         .foregroundStyle(Theme.text)
                     Spacer(minLength: 4)
                     if let badge {
                         Text(badge)
-                            .font(.system(size: 11, weight: .medium))
+                            .appFont(12, weight: .medium)
                             .foregroundStyle(Theme.dim)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(Capsule().stroke(Theme.line, lineWidth: 1))
                     }
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 12, weight: .semibold))
+                        .appFont(12, weight: .semibold)
                         .foregroundStyle(Theme.dim)
                         .rotationEffect(.degrees(isOpen ? 0 : -90))
                 }
+                .frame(minHeight: AppLayout.minimumHitSize)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isOpen ? "已展开" : "已收起")
+            .accessibilityHint("点按展开或收起设备诊断")
 
             if isOpen {
                 content()
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .padding(14)
+        .padding(.horizontal, AppLayout.cardInset)
+        .padding(.vertical, 8)
         .background(Theme.card)
         .overlay(
             RoundedRectangle(cornerRadius: 12).stroke(Theme.line, lineWidth: 1)
@@ -153,6 +192,7 @@ struct DrawerCard<Content: View>: View {
 }
 
 struct SwitchPill: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isOn: Bool
 
     var body: some View {
@@ -166,7 +206,7 @@ struct SwitchPill: View {
             }
         }
         .frame(width: 44, height: 26)
-        .animation(.easeOut(duration: 0.18), value: isOn)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isOn)
     }
 }
 
@@ -200,9 +240,12 @@ struct StatusPill: View {
     var body: some View {
         HStack(spacing: 4) {
             if let icon {
-                Image(systemName: icon).font(.system(size: 10, weight: .bold))
+                Image(systemName: icon).appFont(12, weight: .bold)
             }
-            Text(text).font(.system(size: 11, weight: .semibold))
+            Text(text)
+                .appFont(12, weight: .semibold)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
             .foregroundStyle(fg)
             .padding(.horizontal, 8)
@@ -217,14 +260,19 @@ struct PrimaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 15, weight: .semibold))
+            .appFont(15, weight: .semibold)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(isEnabled ? Color.white : Theme.dim)
             .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
             .padding(.vertical, 12)
+            .frame(minHeight: AppLayout.minimumHitSize)
+            .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 10)
                     .fill(isEnabled
-                          ? Theme.accent.opacity(configuration.isPressed ? 0.75 : 1)
+                          ? Theme.button.opacity(configuration.isPressed ? 0.75 : 1)
                           : Theme.card2)
             )
             .overlay(
@@ -240,10 +288,15 @@ struct SecondaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 15, weight: .medium))
+            .appFont(15, weight: .medium)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(isEnabled ? Theme.textBody : Theme.dim)
             .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
             .padding(.vertical, 12)
+            .frame(minHeight: AppLayout.minimumHitSize)
+            .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 10)
                     .fill(Theme.card2.opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45))
@@ -266,9 +319,9 @@ struct NavigationContainer<Content: View>: View {
         VStack(alignment: .leading, spacing: 12) {
             content()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, AppLayout.pageInset)
         .padding(.top, 4)
-        .padding(.bottom, 10)
+        .padding(.bottom, 12)
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .clipped()
@@ -316,17 +369,28 @@ struct ContentView: View {
         }
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var ble = XTBoxBLE()
     @StateObject private var engine = XTBoxEngine()
 
     @State private var tab: DockTab = .link
     @State private var showPicker = false
     @State private var showShare = false
+    @State private var showImportError = false
+    @State private var importErrorMessage = ""
     @State private var shareURL: URL?
     @State private var noteExpanded = false
     @State private var fwDrawerOpen = false
     @State private var flashAgree = false
     @State private var localFirmware: [URL] = []
+    @State private var diagnosticsOpen = false
+    @State private var followLog = true
+    @State private var preflightCache: [String: FwPreflight] = [:]
+    @ScaledMetric(relativeTo: .body) private var connectionCardHeight: CGFloat = 268
+
+    init(initialTab: DockTab = .link) {
+        _tab = State(initialValue: initialTab)
+    }
 
     /// 开关表：文案与顺序逐条对齐镜像站 app.js 的 SW_DEFS
     private static let switchDefs: [SwitchItem] = [
@@ -339,10 +403,10 @@ struct ContentView: View {
                    desc: "固件闸门位，绿灯催起步的前置条件；不开则绿灯永不催"),
         SwitchItem(id: "DND",       label: "0x3C2 免打扰", desc: "方向盘滚轮抑制"),
         SwitchItem(id: "EAP",       label: "EAP 界面层级注入",
-                   desc: "EAP 实验版总闸：0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。开启后自动带自动泊车",
+                   desc: "需改造固件：启用界面层级注入与自动泊车；0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。",
                    specialFw: true),
         SwitchItem(id: "SUMMON",    label: "召唤解锁",
-                   desc: "仅 EAP 实验版固件有效：0x3FD mux1 清 b19（需同时开 EAP）",
+                   desc: "需改造固件，并同时启用 EAP；通过 0x3FD mux1 清 b19。",
                    specialFw: true)
     ]
 
@@ -376,17 +440,28 @@ struct ContentView: View {
                 case .log:      logSection
                 }
             }
-            dock
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { dock }
         .background(Theme.bg.ignoresSafeArea())
+        .onChange(of: tab) { _ in fwDrawerOpen = false }
         .onAppear {
             engine.ble = ble
             engine.loadBundledFirmware()
+            if preflightCache.isEmpty {
+                for fw in engine.bundledFirmware { cachePreflight(fw) }
+            }
+            if let fw = engine.selectedFirmware { cachePreflight(fw) }
             scanLocalFirmware()
+        }
+        .onChange(of: engine.selectedFirmware) { fw in
+            flashAgree = false
+            noteExpanded = false
+            if let fw { cachePreflight(fw) }
         }
         // 用「导入模式」的选择器：选中即复制进沙盒，不依赖就地打开
         .sheet(isPresented: $showPicker) {
             DocumentPicker { urls in
+                showPicker = false
                 guard let url = urls.first else {
                     ble.log("已取消选择固件文件")
                     return
@@ -402,6 +477,11 @@ struct ContentView: View {
         .sheet(isPresented: $showShare) {
             if let shareURL { ShareSheet(items: [shareURL]) }
         }
+        .alert("固件导入未完成", isPresented: $showImportError) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(importErrorMessage)
+        }
     }
 
     // MARK: 头部
@@ -410,9 +490,13 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("小特盒子 2.0")
-                    .font(.system(size: 20, weight: .semibold))
+                    .appFont(20, weight: .semibold)
                     .foregroundStyle(Theme.text)
-                Spacer()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .layoutPriority(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 12)
                 if ble.state == .ready {
                     StatusPill(text: ble.state.text, kind: .ok, icon: "checkmark.circle.fill")
                 } else {
@@ -420,8 +504,8 @@ struct ContentView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .padding(.horizontal, AppLayout.pageInset)
+        .padding(.top, 12)
         .padding(.bottom, 10)
     }
 
@@ -434,13 +518,31 @@ struct ContentView: View {
         }
     }
 
+    private var otaBusy: Bool {
+        switch engine.otaState {
+        case .enteringOTA, .flashing, .verifying, .rebooting: return true
+        case .idle, .recovering: return false
+        }
+    }
+
+    private var deviceOperationBusy: Bool {
+        engine.isReading || engine.pendingSwitch != nil || engine.allOffBusy
+    }
+
+    private var connectionBusy: Bool {
+        switch ble.state {
+        case .scanning, .connecting, .discovering: return true
+        default: return false
+        }
+    }
+
     // MARK: 连接（对齐镜像站「1 · 连接盒子」）
 
     /// 连接提示：镜像站那条 hint 的 iOS 版，按状态换话
     private var linkHint: String {
         switch ble.state {
         case .scanning:
-            return "正在搜附近的小特盒子…名字以 XiaoteBox 开头，选一个连上。"
+            return "正在搜附近的小特盒子…会自动连接识别到的 XiaoteBox 设备。"
         case .connecting, .discovering:
             return "正在连接，别走开，也别切后台。"
         case .ready:
@@ -454,7 +556,7 @@ struct ContentView: View {
         case .failed(let m):
             return "\(m)。点「选择盒子并连接」重试。"
         case .idle:
-            return "点下面的按钮，扫一遍附近的小特盒子，选名字以 XiaoteBox 开头的设备。"
+            return "点下面的按钮，搜索并连接附近的小特盒子，自动识别名字以 XiaoteBox 开头的设备。"
         }
     }
 
@@ -468,51 +570,53 @@ struct ContentView: View {
     }
 
     private var linkSection: some View {
-        VStack(spacing: 12) {
-            Card(title: "连接盒子", badge: ble.state.text) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(linkHint)
-                        .font(.system(size: 12))
-                        .foregroundStyle(linkHintWarn ? Theme.note : Theme.dim)
-                        .fixedSize(horizontal: false, vertical: true)
+        GeometryReader { geometry in
+            VStack(spacing: 12) {
+                Card(title: "连接盒子", badge: ble.state.text, fillsHeight: true) {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(linkHint)
+                                .appFont(13)
+                                .foregroundStyle(linkHintWarn ? Theme.note : Theme.dim)
+                                .fixedSize(horizontal: false, vertical: true)
 
-                    if ble.state == .ready {
-                        HStack(spacing: 8) {
-                            Text(ble.deviceName.isEmpty ? "—" : ble.deviceName)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(Theme.textBody)
-                            Spacer()
-                            Text("MCU \(ble.firmwareVersion.isEmpty ? "—" : ble.firmwareVersion)")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(Theme.dim)
-                        }
-                    }
-
-                    Button {
-                        ble.startScan()
-                    } label: {
-                        HStack(spacing: 6) {
-                            if ble.state == .scanning || ble.state == .connecting || ble.state == .discovering {
-                                ProgressView().tint(.white)
+                            if ble.state == .ready {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    row("设备", ble.deviceName.isEmpty ? "—" : ble.deviceName)
+                                    row("MCU 版本", ble.firmwareVersion.isEmpty ? "—" : ble.firmwareVersion)
+                                }
                             }
-                            Text("选择盒子并连接")
+
+                            Button { ble.startScan() } label: {
+                                HStack(spacing: 8) {
+                                    if connectionBusy { ProgressView().tint(Theme.dim) }
+                                    Text(connectionBusy ? ble.state.text : "选择盒子并连接")
+                                }
+                            }
+                            .buttonStyle(PrimaryButtonStyle())
+                            .disabled(connectionBusy || ble.state == .ready || otaBusy)
+
+                            HStack(spacing: 8) {
+                                Button(connectionBusy ? "取消连接" : "断开") { ble.disconnect() }
+                                    .buttonStyle(SecondaryButtonStyle())
+                                    .disabled((ble.state != .ready && !connectionBusy) || otaBusy)
+                                Button(engine.isReading ? "正在刷新…" : "刷新状态") {
+                                    Task { await engine.readState() }
+                                }
+                                .buttonStyle(SecondaryButtonStyle())
+                                .disabled(ble.state != .ready || deviceOperationBusy || otaBusy)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 4)
                     }
-                    .buttonStyle(PrimaryButtonStyle())
-
-                    HStack(spacing: 8) {
-                        Button("断开") { ble.disconnect() }
-                            .buttonStyle(SecondaryButtonStyle())
-                            .disabled(ble.state != .ready)
-
-                        Button("刷新状态") { Task { await engine.readState() } }
-                            .buttonStyle(SecondaryButtonStyle())
-                            .disabled(ble.state != .ready || engine.isReading)
-                    }
+                    .frame(minHeight: 0, maxHeight: .infinity)
                 }
-            }
+                .frame(height: min(connectionCardHeight, geometry.size.height * 0.48))
 
-            safetyCard
+                safetyCard
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         }
     }
 
@@ -521,7 +625,7 @@ struct ContentView: View {
     /// 一条一段金框：文字照抄实车须知，别改口气
     private func safetyBox(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 13))
+            .appFont(13)
             .foregroundStyle(Theme.note)
             .lineSpacing(4)
             .fixedSize(horizontal: false, vertical: true)
@@ -535,8 +639,9 @@ struct ContentView: View {
     }
 
     private var safetyCard: some View {
-        Card(title: "实车测试安全须知", badge: "先读再试") {
-            VStack(alignment: .leading, spacing: 10) {
+        Card(title: "实车测试安全须知", badge: "先读再试", fillsHeight: true) {
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 10) {
                 safetyBox("测试前必做： ① 车辆停稳、挂 P 档、空载；② 选封闭场地或空旷路段，不要在公共道路或车流密集处测试；③ 车上不要坐人（尤其不要坐后排）；④ 先确认原厂功能与仪表显示一切正常，再逐项开启。")
 
                 safetyBox("测试中： ① 一次只开一个功能，确认表现正常再开下一个，不要同时叠加多个改动；② 行车中禁止操作手机、禁止刷写固件，需要操作请先停车；③ 任何一步出现异常（仪表报警、异响、动力异常、功能误触发），立即停止测试，关闭对应开关并回退固件。")
@@ -544,10 +649,13 @@ struct ContentView: View {
                 safetyBox("测试边界与可用性提醒： 红绿灯自动启停、绿灯续行等辅助驾驶实验功能，严禁在公共道路上启用或测试，仅限在封闭场地内做功能验证。本工具为临时交流测试用途，不保证持续有效或长期可用，如需恢复官方原版，请直接使用官方 App（或官方小程序）恢复原厂版本即可。")
 
                 Text("建议每次测试前后各记录一次车辆状态（仪表、报警、续航），有问题可对照回溯。")
-                    .font(.system(size: 12))
+                    .appFont(12)
                     .foregroundStyle(Theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.bottom, 4)
             }
+            .frame(minHeight: 0, maxHeight: .infinity)
         }
     }
 
@@ -563,110 +671,125 @@ struct ContentView: View {
     }
 
     private var switchesSection: some View {
-        Card(title: "功能开关", badge: switchBadge) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("连上盒子后，这里会列出可开/关的功能，勾选即时写入盒子并自动回读校验。不必重新刷固件即可改开关；用「解锁版」固件时开关不受授权限制。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 8)
+        Card(title: "功能开关", badge: switchBadge, fillsHeight: true) {
+            VStack(alignment: .leading, spacing: 10) {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("连上盒子后，这里会列出可开/关的功能，勾选即时写入盒子并自动回读校验。不必重新刷固件即可改开关；用「解锁版」固件时开关不受授权限制。")
+                            .appFont(13)
+                            .foregroundStyle(Theme.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.bottom, 10)
 
-                let rows = visibleSwitches
-                        ForEach(rows) { sw in
+                        ForEach(visibleSwitches) { sw in
                             switchRow(sw)
-                            if sw.id != rows.last?.id {
+                            if sw.id != visibleSwitches.last?.id {
                                 Divider().overlay(Theme.line)
                             }
                         }
 
                         if visibleSwitches.contains(where: { !fwUnlocked($0) }) {
                             Text("带 🔒 的行要刷改造固件才解锁：到「固件」页换一版改造固件刷进去，回来锁就开了。")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.dimSoft)
+                                .appFont(12)
+                                .foregroundStyle(Theme.dim)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .padding(.top, 8)
+                                .padding(.top, 10)
                         }
+                        Text("开关改动会立即写入盒子。写入后自动回读校验，回读一致才算成功。")
+                            .appFont(12)
+                            .foregroundStyle(Theme.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 8)
+                        Text("「全部关闭」只清功能位，模式位（绿灯续行使能 0x10 / 绿灯续行 0x08）保留，不会被误清。")
+                            .appFont(12)
+                            .foregroundStyle(Theme.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 4)
+                    }
+                    .padding(.bottom, 4)
+                }
+                .frame(minHeight: 0, maxHeight: .infinity)
 
-                        if ble.state != .ready {
-                            Text("未连接盒子：开关先摆出来，状态未知（连上后自动读取）。点上面的「选择盒子并连接」，连上才能开关。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.warn)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.top, 8)
-                        }
+                Divider().overlay(Theme.line)
+                if ble.state != .ready {
+                    Button {
+                        tab = .link
+                    } label: {
+                        Label("先到「连接」页连接小特盒子", systemImage: "arrow.up.forward.app")
+                            .appFont(12, weight: .medium)
+                            .foregroundStyle(Theme.warn)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button {
                     Task { await engine.allOff() }
                 } label: {
                     Text(engine.allOffBusy ? "正在关闭…" : "全部关闭（保留模式位）")
                 }
                 .buttonStyle(SecondaryButtonStyle())
-                .disabled(ble.state != .ready)
-                .padding(.top, 10)
-
-                Text("开关改动会立即写入盒子。写入后自动回读校验，回读一致才算成功。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.dimSoft)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 6)
-                Text("「全部关闭」只清功能位，模式位（绿灯续行使能 0x10 / 绿灯续行 0x08）保留，不会被误清。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.dimSoft)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 2)
+                .disabled(ble.state != .ready || deviceOperationBusy || otaBusy)
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
     private func switchRow(_ sw: SwitchItem) -> some View {
         let connected = ble.state == .ready
         let locked = !fwUnlocked(sw)
-        // 未连接/未解锁时不谎报状态：全部按"关"画，整行压暗，靠说明文字讲清楚
         let on = connected && !locked && XTBoxEngine.isSwitchOn(engine.intentFlags, sw.id)
         let unmet = connected && !locked && (sw.needs != nil) && on
             && !XTBoxEngine.isSwitchOn(engine.intentFlags, sw.needs ?? "")
-        let dim = connected && !locked ? 1.0 : 0.55
-        return HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(sw.label)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.text)
-                    if locked {
-                        Text("🔒 需改造固件")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.warn)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Theme.warnBg))
-                    }
+        let busy = engine.pendingSwitch == sw.id
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(sw.label)
+                    .appFont(15, weight: .medium)
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                if locked {
+                    Text("🔒 需改造固件")
+                        .appFont(12, weight: .medium)
+                        .foregroundStyle(Theme.warn)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.warnBg))
                 }
-                HStack(spacing: 0) {
-                    Text(sw.desc)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.dim)
-                    if unmet {
-                        Text(" ⚠ 闸门使能未开，此功能不会生效")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.warn)
-                    }
+                Text(sw.desc)
+                    .appFont(12)
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                if unmet {
+                    Text("⚠ 闸门使能未开，此功能不会生效")
+                        .appFont(12)
+                        .foregroundStyle(Theme.warn)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 Task { await engine.toggle(sw.id) }
             } label: {
-                SwitchPill(isOn: on)
+                ZStack {
+                    SwitchPill(isOn: on)
+                        .opacity(connected && !locked ? 1 : 0.55)
+                    if busy { ProgressView().tint(Theme.text) }
+                }
+                .frame(width: 52, height: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!connected || locked)
+            .disabled(!connected || locked || deviceOperationBusy || otaBusy)
+            .accessibilityLabel(sw.label)
+            .accessibilityValue(!connected ? "未连接，状态未知" : (locked ? "需改造固件" : (on ? "开启" : "关闭")))
+            .accessibilityHint(sw.desc)
         }
-        .padding(.vertical, 9)
-        .padding(.horizontal, unmet || locked ? 8 : 0)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
         .background(unmet ? Theme.warnBg.opacity(0.55)
                     : (locked ? Theme.card2.opacity(0.6) : Color.clear))
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .opacity(dim)
     }
 
     // MARK: 固件（选择固件 + 预检 + 刷写，对齐刷写台「3 · 选择固件 / 4 · 刷写」）
@@ -687,7 +810,20 @@ struct ContentView: View {
         var ok = false
     }
 
+    private func preflightKey(_ fw: XTBoxEngine.Firmware) -> String {
+        fw.url?.absoluteString ?? fw.id
+    }
+
+    private func cachePreflight(_ fw: XTBoxEngine.Firmware) {
+        preflightCache[preflightKey(fw)] = calculatePreflight(fw)
+    }
+
     private func preflight(_ fw: XTBoxEngine.Firmware) -> FwPreflight {
+        preflightCache[preflightKey(fw)] ?? calculatePreflight(fw)
+    }
+
+    // 预检只在载入 / 更换文件时重新算，避免每条 BLE 日志都触发整包 CRC 运算。
+    private func calculatePreflight(_ fw: XTBoxEngine.Firmware) -> FwPreflight {
         var r = FwPreflight()
         let d = fw.data
         let info = XTCrc32.info(d)
@@ -754,11 +890,12 @@ struct ContentView: View {
     private func fwKV(_ k: String, _ v: String, ok: Bool?) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text(k)
-                .font(.system(size: 11))
+                .appFont(12)
                 .foregroundStyle(Theme.dim)
-                .frame(width: 60, alignment: .leading)
+                .frame(minWidth: 60, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
             Text(v)
-                .font(.system(size: 10.5, design: .monospaced))
+                .appFont(12, design: .monospaced)
                 .foregroundStyle(ok == nil ? Theme.textBody : (ok! ? Theme.ok : Theme.err))
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
@@ -767,9 +904,19 @@ struct ContentView: View {
         }
     }
 
+    private var otaStatusText: String {
+        switch engine.otaState {
+        case .idle: return "待刷写"
+        case .enteringOTA: return "准备刷写"
+        case .flashing: return "刷写中 \(Int(engine.otaProgress * 100))%"
+        case .verifying: return "校验中"
+        case .rebooting: return "等待重启"
+        case .recovering: return "需检查日志"
+        }
+    }
+
     private var firmwareSection: some View {
-        Card(title: "选择固件与刷写", badge: engine.otaState.rawValue,
-             allowsOverflow: fwDrawerOpen, fillsHeight: true) {
+        Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
             VStack(alignment: .leading, spacing: 10) {
                 fwSelectRow
                 fwScrollArea
@@ -786,14 +933,21 @@ struct ContentView: View {
                 fwLowerBlock
                     .padding(.bottom, 4)
             }
-            .frame(maxHeight: .infinity)
+            .frame(minHeight: 0, maxHeight: .infinity)
+            .allowsHitTesting(!fwDrawerOpen)
+            .accessibilityHidden(fwDrawerOpen)
 
             // 抽屉和滚动区同格：整块换成固件列表，位置不动、必定能点，
             // 也不会有「浮层超出可视区被裁掉」的问题。
             if fwDrawerOpen {
-                fwDrawerPanel
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .zIndex(1)
+                GeometryReader { geometry in
+                    fwDrawerPanel
+                        .frame(height: min(AppLayout.firmwareListHeight, geometry.size.height))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .background(Theme.card)
+                        .contentShape(Rectangle())
+                }
+                .zIndex(1)
             }
         }
         .frame(maxHeight: .infinity)
@@ -805,49 +959,48 @@ struct ContentView: View {
         let pf = sel.map { preflight($0) } ?? FwPreflight()
         return Button {
             scanLocalFirmware()
-            withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen.toggle() }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { fwDrawerOpen.toggle() }
         } label: {
-            HStack(spacing: 8) {
-                Text("固件")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.dim)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(sel.map { fwRowText($0).title } ?? "未选择固件")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(sel == nil ? Theme.dim : Theme.text)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                    Text(sel == nil
-                         ? "包里有 \(engine.bundledFirmware.count) 个，点开挑一个"
-                         : "\(fwGroupTitle(sel!)) · \(sel!.size) 字节 · 点一下换一个")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.dimSoft)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("固件")
+                        .appFont(12)
+                        .foregroundStyle(Theme.dim)
+                    Spacer(minLength: 8)
+                    if sel != nil {
+                        Text(pf.verdict)
+                            .appFont(12, weight: .medium)
+                            .foregroundStyle(pf.ok ? Theme.ok : Theme.err)
+                    }
+                    Image(systemName: "chevron.down")
+                        .appFont(12, weight: .semibold)
+                        .foregroundStyle(Theme.dim)
+                        .rotationEffect(.degrees(fwDrawerOpen ? 180 : 0))
                 }
-                Spacer(minLength: 4)
-                if sel != nil {
-                    Text(pf.verdict)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(pf.ok ? Theme.ok : Theme.err)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .background(Capsule().fill(pf.ok ? Theme.okBg : Theme.errBg))
-                }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
+                Text(sel.map { fwRowText($0).title } ?? "未选择固件")
+                    .appFont(15, weight: .medium)
+                    .foregroundStyle(sel == nil ? Theme.dim : Theme.text)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(sel.map { "\(fwGroupTitle($0)) · \($0.size) 字节 · 点一下换一个" }
+                     ?? "包里有 \(engine.bundledFirmware.count) 个，点开挑一个")
+                    .appFont(12)
                     .foregroundStyle(Theme.dim)
-                    .rotationEffect(.degrees(fwDrawerOpen ? 180 : 0))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.5)))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line, lineWidth: 1))
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.bg.opacity(0.5)))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(otaBusy)
+        .accessibilityLabel(sel.map { "当前固件：\($0.url?.lastPathComponent ?? $0.label)" } ?? "未选择固件")
+        .accessibilityValue(fwDrawerOpen ? "列表已展开" : "列表已收起")
+        .accessibilityHint(fwDrawerOpen ? "点按收起固件列表" : "点按展开内置固件和本机文件")
     }
 
     /// 预检 / 说明 / 刷写：抽屉展开时浮层盖住这一整块，页面布局零位移
@@ -858,19 +1011,20 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text("预检")
-                        .font(.system(size: 12, weight: .semibold))
+                        .appFont(12, weight: .semibold)
                         .foregroundStyle(Theme.accent2)
                     Text(sel == nil ? "选一个固件就自动算，离线可用"
-                                    : (pf.ok ? "六项全部对上，可以刷" : "有一项不对 —— 先别刷"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(sel == nil ? Theme.dimSoft : (pf.ok ? Theme.dimSoft : Theme.err))
+                                    : (pf.ok ? "结构预检通过，请核对车辆与固件适配" : "有一项不对 —— 先别刷"))
+                        .appFont(12)
+                        .foregroundStyle(sel == nil || pf.ok ? Theme.dim : Theme.err)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
 
-                if sel != nil {
+                if let fw = sel {
                     VStack(alignment: .leading, spacing: 4) {
+                        fwKV("文件名", fw.url?.lastPathComponent ?? fw.label, ok: nil)
                         fwKV("大小", pf.sizeText, ok: nil)
                         fwKV("头长字段", pf.lenText, ok: pf.lenOK)
                         fwKV("完整性值", pf.md5Text, ok: pf.md5OK)
@@ -883,8 +1037,8 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
                 } else if !engine.bundledFirmware.isEmpty {
                     Text("包内 \(engine.bundledFirmware.count) 个固件随 App 带走，不连盒子也能算出 CRC32 / 头长字段 / md5t。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.dimSoft)
+                        .appFont(12)
+                        .foregroundStyle(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -892,14 +1046,16 @@ struct ContentView: View {
             if let fw = sel, !fw.note.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(fw.note)
-                        .font(.system(size: 11))
+                        .appFont(12)
                         .foregroundStyle(Theme.textBody)
                         .lineLimit(noteExpanded ? nil : 2)
                     Button(noteExpanded ? "收起说明" : "展开完整说明") {
                         noteExpanded.toggle()
                     }
-                    .font(.system(size: 11, weight: .medium))
+                    .appFont(12, weight: .medium)
                     .foregroundStyle(Theme.accent2)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
             }
 
@@ -908,6 +1064,7 @@ struct ContentView: View {
                 showPicker = true
             }
                 .buttonStyle(SecondaryButtonStyle())
+                .disabled(otaBusy)
 
             Divider().overlay(Theme.lineSoft)
 
@@ -921,20 +1078,26 @@ struct ContentView: View {
         let pfOk = sel.map { preflight($0).ok } ?? false
         return VStack(alignment: .leading, spacing: 10) {
             Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
-                .font(.system(size: 12))
+                .appFont(12)
                 .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
                 .fixedSize(horizontal: false, vertical: true)
 
             fwStepRow("每包重试", value: $engine.flashRetries, range: 1...20, unit: " 次")
+                .disabled(otaBusy)
             fwStepRow("包间延时", value: $engine.flashGapMs, range: 0...500, unit: " ms")
+                .disabled(otaBusy)
             Text("丢包频繁就把「包间延时」调到 10–20ms；重试次数越大越耐丢包，代价是失败时等得久。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.dimSoft)
+                .appFont(12)
+                .foregroundStyle(Theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if engine.otaState == .flashing || engine.otaState == .verifying {
+            if otaBusy {
                 ProgressView(value: engine.otaProgress)
                     .tint(Theme.accent)
+                    .accessibilityLabel("固件刷写进度")
+                Text(otaStatusText)
+                    .appFont(13, weight: .medium, design: .monospaced)
+                    .foregroundStyle(Theme.accent2)
             }
 
             Button {
@@ -942,31 +1105,34 @@ struct ContentView: View {
             } label: {
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: flashAgree ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 15))
+                        .appFont(15)
                         .foregroundStyle(flashAgree ? Theme.accent2 : Theme.dim)
                     Text("我知道刷写有风险：中途断电会停在 bootloader，回退需重刷官方原版。")
-                        .font(.system(size: 11))
+                        .appFont(12)
                         .foregroundStyle(flashAgree ? Theme.textBody : Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(otaBusy)
+            .accessibilityValue(flashAgree ? "已勾选" : "未勾选")
 
             Button {
                 Task { await engine.flash() }
             } label: {
-                Text(engine.otaState == .flashing ? "正在刷写固件 —— 开关已锁定" : "开始刷写")
+                Text(otaBusy ? otaStatusText : "开始刷写")
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(ble.state != .ready || sel == nil || !pfOk || !flashAgree
-                      || engine.otaState == .flashing || engine.otaState == .verifying)
+                      || otaBusy || deviceOperationBusy)
 
             if let why = fwBlockReason {
                 Text(why)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.dimSoft)
+                    .appFont(12)
+                    .foregroundStyle(Theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -974,20 +1140,24 @@ struct ContentView: View {
                 Task { await engine.unlockWriteChannel() }
             }
             .buttonStyle(SecondaryButtonStyle())
+            .disabled(otaBusy || deviceOperationBusy)
 
             Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.dimSoft)
+                .appFont(12)
+                .foregroundStyle(Theme.dim)
+                .fixedSize(horizontal: false, vertical: true)
             Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
-                .font(.system(size: 11))
+                .appFont(12)
                 .foregroundStyle(Theme.warn)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     /// 「开始刷写」为什么是灰的，直接写出来，不用猜
     private var fwBlockReason: String? {
-        if engine.otaState == .flashing || engine.otaState == .verifying { return "正在刷写，等它跑完。" }
+        if otaBusy { return "正在刷写，等它跑完。" }
         if ble.state != .ready { return "先连上盒子，「开始刷写」才会亮。" }
+        if deviceOperationBusy { return "正在读取或写入开关，完成后再开始刷写。" }
         guard let fw = engine.selectedFirmware else { return "还没选固件 —— 点上面那行挑一个。" }
         if !preflight(fw).ok { return "预检没过（\(preflight(fw).verdict)），换个固件再刷。" }
         if !flashAgree { return "勾上「我知道刷写有风险」之后才能点。" }
@@ -996,176 +1166,121 @@ struct ContentView: View {
 
     private func fwStepRow(_ title: String, value: Binding<Int>,
                            range: ClosedRange<Int>, unit: String) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.dim)
-            Spacer(minLength: 4)
-            Button {
-                if value.wrappedValue > range.lowerBound { value.wrappedValue -= 1 }
-            } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: 11, weight: .bold))
-                    .frame(width: 24, height: 20)
+        Stepper(value: value, in: range) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .appFont(13)
+                    .foregroundStyle(Theme.dim)
+                Text("\(value.wrappedValue)\(unit)")
+                    .appFont(13, weight: .medium, design: .monospaced)
+                    .foregroundStyle(Theme.textBody)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(value.wrappedValue > range.lowerBound ? Theme.accent2 : Theme.dimSoft)
-
-            Text("\(value.wrappedValue)\(unit)")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(Theme.textBody)
-                .frame(minWidth: 46)
-
-            Button {
-                if value.wrappedValue < range.upperBound { value.wrappedValue += 1 }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .bold))
-                    .frame(width: 24, height: 20)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(value.wrappedValue < range.upperBound ? Theme.accent2 : Theme.dimSoft)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.bg.opacity(0.4)))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.lineSoft, lineWidth: 1))
+        .frame(minHeight: 44)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.4)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
+        .accessibilityValue("\(value.wrappedValue)\(unit)")
     }
 
-    /// 展开后铺在卡上的固件抽屉：浮层盖住「预检 / 刷写」，布局零位移。
-    /// 列表限制在 288pt 的框里自己滚，框再高也不会把页面撑开。
+    /// 288pt 卡内浮层：本机文件和全部内置固件共用同一个滚动区。
+    /// 内容再多也只在列表内滚动，预检 / 刷写布局保持原位。
     private var fwDrawerPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text("选择固件")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.dimSoft)
+                    .appFont(13, weight: .semibold)
+                    .foregroundStyle(Theme.text)
                 Text(fwBadge)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Theme.dimSoft)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().stroke(Theme.line, lineWidth: 1))
+                    .appFont(12)
+                    .foregroundStyle(Theme.dim)
                 Spacer(minLength: 0)
                 Button("收起") {
-                    withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { fwDrawerOpen = false }
                 }
-                .font(.system(size: 11, weight: .semibold))
+                .appFont(13, weight: .medium)
                 .foregroundStyle(Theme.accent2)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
-            .padding(.bottom, 2)
 
-            if !localFirmware.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 6) {
-                        Text("本机文件")
-                            .font(.system(size: 11, weight: .semibold))
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if !localFirmware.isEmpty {
+                        Text("本机文件 · \(localFirmware.count)")
+                            .appFont(12, weight: .semibold)
                             .foregroundStyle(Theme.accent2)
-                        Text("\(localFirmware.count)")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Theme.dimSoft)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                        Rectangle().fill(Theme.line).frame(height: 1)
-                    }
-                    .padding(.bottom, 2)
-
-                    ForEach(localFirmware, id: \.self) { url in
-                        Button {
-                            noteExpanded = false
-                            load(url)
-                            withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "doc")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Theme.dim)
-                                Text(url.lastPathComponent)
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(Theme.textBody)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                Spacer(minLength: 4)
-                                if let sz = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int {
-                                    Text("\(sz) 字节")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(Theme.dimSoft)
-                                }
-                            }
-                            .padding(.vertical, 7)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.bottom, 8)
-            }
-
-            if engine.bundledFirmware.isEmpty {
-                Text("包内固件没读到，用下面的按钮从文件选 .bin。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.dim)
-                    .padding(.vertical, 6)
-            } else {
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(fwSections, id: \.title) { sec in
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 6) {
-                                    Text(sec.title)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(Theme.accent2)
-                                    Text("\(sec.items.count)")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(Theme.dimSoft)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().stroke(Theme.line, lineWidth: 1))
-                                    Rectangle().fill(Theme.line).frame(height: 1)
-                                }
-                                .padding(.bottom, 2)
-
-                                ForEach(sec.items) { fw in
-                                    Button {
-                                        noteExpanded = false
-                                        engine.selectBundled(id: fw.id)
-                                        withAnimation(.easeInOut(duration: 0.18)) { fwDrawerOpen = false }
-                                    } label: {
-                                        firmwareRow(fw)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(localFirmware, id: \.self) { url in
+                            Button {
+                                load(url)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "doc")
+                                        .foregroundStyle(Theme.dim)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(url.lastPathComponent)
+                                            .appFont(13)
+                                            .foregroundStyle(Theme.textBody)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int {
+                                            Text("\(size) 字节")
+                                                .appFont(12)
+                                                .foregroundStyle(Theme.dim)
+                                        }
                                     }
-                                    .buttonStyle(.plain)
-
-                                    if fw.id != sec.items.last?.id {
-                                        Divider().overlay(Theme.lineSoft)
-                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.top, sec.title == fwSections.first?.title ? 0 : 8)
+                            .buttonStyle(.plain)
+                            Divider().overlay(Theme.lineSoft)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                }
-                .frame(minHeight: 160)
-                .frame(maxHeight: .infinity)
-                .background(Theme.bg.opacity(0.55))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.lineSoft, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
 
-                Text(fwFooter)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Theme.dimSoft)
-                    .fixedSize(horizontal: false, vertical: true)
+                    ForEach(fwSections, id: \.title) { sec in
+                        Text("\(sec.title) · \(sec.items.count)")
+                            .appFont(12, weight: .semibold)
+                            .foregroundStyle(Theme.accent2)
+                            .padding(.top, 4)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(sec.items) { fw in
+                            Button {
+                                noteExpanded = false
+                                engine.selectBundled(id: fw.id)
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { fwDrawerOpen = false }
+                            } label: {
+                                firmwareRow(fw)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(engine.selectedFirmware?.id == fw.id ? .isSelected : [])
+                            Divider().overlay(Theme.lineSoft)
+                        }
+                    }
+                    if engine.bundledFirmware.isEmpty {
+                        Text("包内固件没读到，用下面的按钮从文件选 .bin。")
+                            .appFont(13)
+                            .foregroundStyle(Theme.dim)
+                    }
+                    Text(fwFooter)
+                        .appFont(12)
+                        .foregroundStyle(Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 6)
+                }
+                .padding(10)
             }
+            .frame(minHeight: 0, maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.55)))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
-        .contentShape(Rectangle())
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.lineSoft, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.6), radius: 18, x: 0, y: 10)
         .transition(.opacity)
     }
 
@@ -1253,94 +1368,133 @@ struct ContentView: View {
         return HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(parsed.title)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .appFont(13, weight: selected ? .semibold : .regular)
                     .foregroundStyle(selected ? Theme.text : Theme.textBody)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !parsed.sub.isEmpty {
                     Text(parsed.sub)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.dimSoft)
-                        .lineLimit(2)
+                        .appFont(12)
+                        .foregroundStyle(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 6)
             if !pf.ok {
                 Text(pf.verdict)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .appFont(12, weight: .semibold)
                     .foregroundStyle(Theme.err)
                     .lineLimit(1)
             }
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 15))
+                .appFont(15)
                 .foregroundStyle(selected ? Theme.accent2 : Theme.lineSoft)
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
 
     // MARK: 日志
 
     private var logSection: some View {
-        VStack(spacing: 12) {
-            Card(title: "设备调试日志", badge: engine.support == .none ? "未装诊断固件" : nil) {
-                VStack(alignment: .leading, spacing: 6) {
-                    row("固件读到的 flags", String(format: "0x%02X", engine.flags))
-                    row("0x3FD 钩子命中次数", engine.status.map { "\($0.inj3fd)" } ?? "0（收不到）")
-                    row("最后命中层级 b40-42", engine.status.map { "\($0.cnt331)" } ?? "—")
-                    row("危险帧累计拦截", "\(engine.dangerBlocked)")
-                }
-            }
-
-            Card(title: "0x370 EPAS 侦察") {
-                VStack(alignment: .leading, spacing: 6) {
-                    row("改造固件（隐道）", engine.support == .covert || engine.support == .v5 ? "可用" : "—")
-                    row("144/0 隐道分页", engine.channel == .covert ? "当前通道" : "待尝试")
-                    row("v5 探针/分页", engine.channel == .v5 ? "当前通道" : "待尝试")
-                }
-            }
-
-            // 日志越长越占地方：锁进小窗口自己滚，导出按钮固定在底部
-            Card(title: "日志", fillsHeight: true) {
-                VStack(alignment: .leading, spacing: 4) {
+        GeometryReader { geometry in
+            VStack(spacing: 12) {
+                DrawerCard(title: "设备诊断", badge: diagnosticsOpen ? "收起" : "点开查看",
+                           isOpen: $diagnosticsOpen) {
                     ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if ble.logLines.isEmpty {
-                                Text("暂无记录\n\n连接盒子后，这里会逐条记录每一帧收发。")
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(Theme.dim)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            } else {
-                                ForEach(Array(ble.logLines.suffix(200).indices), id: \.self) { i in
-                                    Text(ble.logLines[i])
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(Theme.textBody)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("设备调试日志")
+                                .appFont(13, weight: .semibold)
+                                .foregroundStyle(Theme.accent2)
+                            row("固件读到的 flags", ble.state == .ready ? String(format: "0x%02X", engine.flags) : "—")
+                            row("0x3FD 钩子命中次数", engine.status.map { "\($0.inj3fd)" } ?? "—")
+                            row("最后命中层级 b40-42", engine.status.map { "\($0.cnt331)" } ?? "—")
+                            row("危险帧累计拦截", "\(engine.dangerBlocked)")
+                            Divider().overlay(Theme.line)
+                            Text("0x370 EPAS 侦察")
+                                .appFont(13, weight: .semibold)
+                                .foregroundStyle(Theme.accent2)
+                            row("改造固件（隐道）", engine.support == .covert || engine.support == .v5 ? "可用" : "—")
+                            row("144/0 隐道分页", engine.channel == .covert ? "当前通道" : "待尝试")
+                            row("v5 探针/分页", engine.channel == .v5 ? "当前通道" : "待尝试")
+                        }
+                        .padding(.bottom, 4)
+                    }
+                    .frame(height: min(240, geometry.size.height * 0.35))
+                }
+
+                Card(title: "日志", badge: "最近 \(min(200, ble.logLines.count)) 条", fillsHeight: true) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ScrollViewReader { reader in
+                            ScrollView(.vertical, showsIndicators: true) {
+                                LazyVStack(alignment: .leading, spacing: 8) {
+                                    if ble.logLines.isEmpty {
+                                        Text("暂无记录\n\n连接盒子后，这里会逐条记录每一帧收发。")
+                                            .appFont(13, design: .monospaced)
+                                            .foregroundStyle(Theme.dim)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    } else {
+                                        ForEach(Array(ble.logLines.suffix(200).indices), id: \.self) { i in
+                                            Text(ble.logLines[i])
+                                                .appFont(12, design: .monospaced)
+                                                .foregroundStyle(Theme.textBody)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                    }
+                                    Color.clear.frame(height: 1).id("log-tail")
                                 }
+                                .textSelection(.enabled)
+                                .padding(.trailing, 4)
+                            }
+                            .simultaneousGesture(DragGesture().onChanged { _ in followLog = false })
+                            .onAppear { if followLog { reader.scrollTo("log-tail", anchor: .bottom) } }
+                            .onChange(of: ble.logLines.last) { _ in
+                                if followLog { reader.scrollTo("log-tail", anchor: .bottom) }
+                            }
+                            .onChange(of: followLog) { follow in
+                                if follow { reader.scrollTo("log-tail", anchor: .bottom) }
                             }
                         }
-                        .padding(.trailing, 2)
+                        .frame(minHeight: 0, maxHeight: .infinity)
+                        HStack(spacing: 8) {
+                            Button("导出诊断日志") { exportLog() }
+                                .buttonStyle(SecondaryButtonStyle())
+                            Button { followLog.toggle() } label: {
+                                Image(systemName: followLog ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle")
+                                    .appFont(20)
+                                    .foregroundStyle(followLog ? Theme.accent2 : Theme.dim)
+                                    .frame(width: 48, height: 48)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("跟随最新日志")
+                            .accessibilityValue(followLog ? "开启" : "关闭")
+                        }
                     }
-                    .frame(maxHeight: .infinity)
-
-                    Button("导出诊断日志") { exportLog() }
-                        .buttonStyle(SecondaryButtonStyle())
-                        .padding(.top, 6)
+                    .frame(maxHeight: .infinity, alignment: .top)
                 }
-                .frame(maxHeight: .infinity, alignment: .top)
             }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         }
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 
-
     private func row(_ k: String, _ v: String) -> some View {
-        HStack {
-            Text(k).font(.system(size: 12)).foregroundStyle(Theme.dim)
-            Spacer()
-            Text(v).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.textBody)
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(k)
+                .appFont(12)
+                .foregroundStyle(Theme.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+            Text(v)
+                .appFont(13, design: .monospaced)
+                .foregroundStyle(Theme.textBody)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .textSelection(.enabled)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: 底部 Dock
@@ -1351,18 +1505,20 @@ struct ContentView: View {
                 Button {
                     tab = t
                 } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: t.icon).font(.system(size: 16))
-                        Text(t.title).font(.system(size: 10, weight: .medium))
+                    VStack(spacing: 4) {
+                        Image(systemName: t.icon).appFont(20)
+                        Text(t.title).appFont(12, weight: tab == t ? .semibold : .medium)
                     }
                     .foregroundStyle(tab == t ? Theme.accent2 : Theme.dim)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(tab == t ? .isSelected : [])
             }
         }
-        .background(Theme.card)
+        .background(Theme.card.ignoresSafeArea(edges: .bottom))
         .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .top)
     }
 
@@ -1389,6 +1545,11 @@ struct ContentView: View {
     }
 
     private func load(_ url: URL) {
+        guard !otaBusy else {
+            importErrorMessage = "正在刷写固件，请等待盒子重连后再选择新文件。"
+            showImportError = true
+            return
+        }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         var bytes = try? Data(contentsOf: url)
@@ -1404,10 +1565,14 @@ struct ContentView: View {
         guard let data = bytes else {
             ble.log("⚠️ 读不到这个文件：\(url.lastPathComponent)")
             ble.log("   如果它在 iCloud 里，先在「文件」App 里下载到本机再选一次。")
+            importErrorMessage = "读不到 \(url.lastPathComponent)。如果文件在 iCloud，请先在「文件」App 里下载到本机，再重新选择。"
+            showImportError = true
             return
         }
         guard !data.isEmpty else {
             ble.log("⚠️ 文件是空的：\(url.lastPathComponent)")
+            importErrorMessage = "\(url.lastPathComponent) 是空文件，请重新下载完整固件后再选择。"
+            showImportError = true
             return
         }
         let fw = XTBoxEngine.firmware(fromFile: url, data: data)
@@ -1433,6 +1598,18 @@ struct ContentView: View {
 
 struct ContentView_Previews: PreviewProvider {
     static var previews: some View {
-        ContentView()
+        Group {
+            ForEach(ContentView.DockTab.allCases) { tab in
+                ContentView(initialTab: tab)
+                    .preferredColorScheme(.dark)
+                    .previewDevice(PreviewDevice(rawValue: "iPhone 13 Pro Max"))
+                    .previewDisplayName("13 Pro Max · \(tab.title)")
+            }
+            ContentView(initialTab: .switches)
+                .preferredColorScheme(.dark)
+                .environment(\.dynamicTypeSize, .accessibility3)
+                .previewDevice(PreviewDevice(rawValue: "iPhone 13 Pro Max"))
+                .previewDisplayName("13 Pro Max · 大字开关")
+        }
     }
 }
