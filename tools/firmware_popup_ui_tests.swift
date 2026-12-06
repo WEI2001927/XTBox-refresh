@@ -37,11 +37,11 @@ final class FirmwarePopupUITests: XCTestCase {
         app = nil
     }
 
-    func testFixedFirmwarePageWithMergedNotesAtDefaultTextSize() throws {
+    func testFixedFirmwareAreaAndAdaptiveDrawersAtDefaultTextSize() throws {
         try runFirmwareFlow(category: "UICTContentSizeCategoryL", name: "default")
     }
 
-    func testFixedFirmwarePageWithMergedNotesAtLargeTextSize() throws {
+    func testFixedFirmwareAreaAndAdaptiveDrawersAtLargeTextSize() throws {
         try runFirmwareFlow(category: "UICTContentSizeCategoryXXXL", name: "XXXL")
     }
 
@@ -61,8 +61,8 @@ final class FirmwarePopupUITests: XCTestCase {
         firmwareTab.tap()
         try require("Firmware selection trigger appears") { self.trigger("selection").exists }
         assertNoStandaloneNotes()
-        try assertFirmwarePageIsFixed()
-        capture("fixed-page")
+
+        try verifyFixedFirmwareArea()
 
         // Verify explicit dismissal as well as selecting a bundled firmware row.
         try open("selection")
@@ -87,6 +87,7 @@ final class FirmwarePopupUITests: XCTestCase {
         let selectedName = popup("preflight").staticTexts["\(firstFirmwareID).bin"]
         try require("Preflight shows the selected file") { selectedName.exists && selectedName.isHittable }
         capture("preflight-content")
+        let longPreflightHeight = popup("preflight").frame.height
         try verifyMergedNotes(firmwareID: firstFirmwareID, prefix: firstNotePrefix,
                               suffix: firstNoteSuffix)
         try close("preflight")
@@ -116,6 +117,10 @@ final class FirmwarePopupUITests: XCTestCase {
                 && self.trigger("selection").label.contains(self.secondFirmwareID + ".bin")
         }
         try open("preflight", suffix: "changed-firmware")
+        if variant == "default" {
+            XCTAssertLessThan(popup("preflight").frame.height, longPreflightHeight - 8,
+                              "Shorter firmware notes must shrink the preflight drawer")
+        }
         try verifyMergedNotes(firmwareID: secondFirmwareID, prefix: secondNote,
                               suffix: secondNote, screenshotSuffix: "-changed-firmware")
         try close("preflight")
@@ -195,37 +200,43 @@ final class FirmwarePopupUITests: XCTestCase {
         capture("preflight-with-notes\(screenshotSuffix)")
     }
 
-    /// 固件页整页固定：没有页面级滚动容器，所有控件同时可见且不越界。
-    private func assertFirmwarePageIsFixed() throws {
-        XCTAssertEqual(app.scrollViews.count, 0,
-                       "固件页不得存在页面级滚动容器（\(variant)）")
+    private func verifyFixedFirmwareArea() throws {
         let window = app.windows.firstMatch.frame
-        let expected: [(String, XCUIElement)] = [
-            ("selection", trigger("selection")),
-            ("preflight", trigger("preflight")),
-            ("options", trigger("options")),
-            ("flash-agree", app.buttons["firmware.flash.agree"]),
-            ("flash-start", app.buttons["firmware.flash.start"]),
-            ("warning", app.staticTexts[flashWarning])
-        ]
-        for (label, element) in expected {
-            try require("\(label) is on screen without scrolling") {
-                element.exists && element.isHittable && element.frame.height > 0
+        let warning = app.staticTexts[flashWarning]
+        let controls = [trigger("preflight"), trigger("options"),
+                        app.buttons["选择固件文件（.bin）"],
+                        app.buttons["我知道刷写有风险：中途断电会停在 bootloader，回退需重刷官方原版。"],
+                        app.buttons["开始刷写"], app.buttons["解除写通道锁定"]]
+        try require("All fixed firmware controls are visible without scrolling") {
+            warning.exists && warning.isHittable && controls.allSatisfy {
+                $0.exists && (!$0.isEnabled || $0.isHittable) && $0.frame.height > 0
+                    && $0.frame.minY >= window.minY
+                    && $0.frame.maxY <= warning.frame.minY + 1
             }
-            let frame = element.frame
-            XCTAssertGreaterThanOrEqual(frame.minY, window.minY - 1, "\(label) must stay on screen")
-            XCTAssertLessThanOrEqual(frame.maxY, window.maxY + 1, "\(label) must stay on screen")
         }
-        // 常显顺序：预检与参数入口在勾选之上，勾选在开始刷写之上。
-        let preflightY = trigger("preflight").frame.minY
-        let optionsY = trigger("options").frame.minY
-        let agreeY = app.buttons["firmware.flash.agree"].frame.minY
-        let startY = app.buttons["firmware.flash.start"].frame.minY
-        let warningY = app.staticTexts[flashWarning].frame.minY
-        XCTAssertLessThan(preflightY, optionsY)
-        XCTAssertLessThan(optionsY, agreeY)
-        XCTAssertLessThan(agreeY, startY)
-        XCTAssertLessThan(startY, warningY)
+        XCTAssertEqual(app.scrollViews.count, 0, "Main firmware operation region must contain no scroll view")
+        let before = controls.map { $0.frame }
+        let warningBefore = warning.frame
+        capture("fixed-area-before-drag")
+        // Drag along the card's inner edge, away from actionable controls.
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: window.maxX - 24, dy: before.last!.maxY - 4))
+        let end = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: window.maxX - 24, dy: before.first!.minY + 4))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        for (control, frame) in zip(controls, before) {
+            XCTAssertEqual(control.frame.minY, frame.minY, accuracy: 1,
+                           "Dragging the operation region must not move its controls")
+        }
+        end.press(forDuration: 0.05, thenDragTo: start)
+        for (control, frame) in zip(controls, before) {
+            XCTAssertEqual(control.frame.minY, frame.minY, accuracy: 1)
+        }
+        XCTAssertEqual(warning.frame.minY, warningBefore.minY, accuracy: 1)
+        let dock = app.buttons["固件"].frame
+        XCTAssertLessThanOrEqual(warning.frame.maxY, dock.minY + 1,
+                                 "Complete warning must remain above the dock")
+        capture("fixed-area-after-drag")
     }
 
     private func assertNoStandaloneNotes() {
@@ -259,10 +270,7 @@ final class FirmwarePopupUITests: XCTestCase {
 
     private func open(_ key: String, suffix: String = "open") throws {
         let entry = trigger(key)
-        // 整页固定：入口必须原地可点，任何页面级滚动都视为回归。
-        try require("Firmware \(key) trigger is tappable without page scrolling") {
-            entry.exists && entry.isHittable
-        }
+        try reveal(entry, in: app.scrollViews.firstMatch)
         entry.tap()
         let panel = popup(key)
         let closeButton = app.buttons["firmware.popup.close.\(key)"]
@@ -287,6 +295,10 @@ final class FirmwarePopupUITests: XCTestCase {
             warning.exists && warning.isHittable
         }
         XCTAssertGreaterThanOrEqual(warning.frame.minY, bounds.maxY - 1)
+        if key == "selection", warning.frame.minY - 10 - bounds.minY > 320 {
+            XCTAssertGreaterThan(bounds.height, 288,
+                                 "Long firmware drawer must use available height rather than the old fixed cap")
+        }
         XCTAssertLessThanOrEqual(warning.frame.maxY, window.maxY + 1)
         for other in ["selection", "preflight", "options"] where other != key {
             XCTAssertFalse(popup(other).exists, "Only one firmware panel may be open")

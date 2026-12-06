@@ -408,7 +408,7 @@ struct ContentView: View {
         }
     }
 
-    /// 锚点汇总到固件卡，浮层覆盖在正文上，不参与正文布局。
+    /// 操作区锚点汇总到固件卡，浮层不参与正文布局。
     private enum FirmwareAnchor: Hashable {
         case trigger(FirmwarePopup), viewport, reminder
     }
@@ -979,12 +979,12 @@ struct ContentView: View {
     }
 
     private var firmwareSection: some View {
-        Card(title: "选择固件与刷写", badge: otaStatusText) {
+        Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
             VStack(alignment: .leading, spacing: 10) {
                 fwSelectRow
-                fwFixedBody
+                fwFixedArea
 
-                // 提醒常驻卡底，位置不受弹窗或固件内容影响。
+                // 提醒保留完整高度；上方操作区固定排布。
                 Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
                     .appFont(12)
                     .foregroundStyle(Theme.warn)
@@ -1021,7 +1021,7 @@ struct ContentView: View {
                         .accessibilityIdentifier(fwPresentedPopup == popup
                             ? "firmware.trigger.\(popup)" : "firmware.dismiss.trigger.\(popup)")
                     }
-                    // 入口不可见或没空间时不画浮层，避免面板越过提醒。
+                    // 入口与操作区均保持原位，浮层只使用提醒上方的可用空间。
                     if (popup == .selection || triggerBounds.minY >= viewportBounds.minY - 1),
                        availableHeight >= 76 {
                         fwPopupPanel(popup) {
@@ -1037,10 +1037,11 @@ struct ContentView: View {
                             if fwPresentedPopup == popup { fwPresentedPopup = nil }
                         }
                         .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2))
-                        // 列表与参数保持紧凑高度，预检用满到提醒上方的空间。
-                        .frame(maxHeight: popup == .preflight
-                               ? availableHeight
-                               : min(AppLayout.firmwareListHeight, availableHeight),
+                        // 固件与预检按实测内容收缩，长内容最多展开到常显提醒上方。
+                        // 参数面板沿用原来的紧凑上限。
+                        .frame(maxHeight: popup == .options
+                               ? min(AppLayout.firmwareListHeight, availableHeight)
+                               : availableHeight,
                                alignment: .top)
                         .offset(x: AppLayout.cardInset, y: top)
                     }
@@ -1049,40 +1050,17 @@ struct ContentView: View {
         }
     }
 
-    /// 整页固定：入口与刷写控件常显，弹窗只覆盖在触发行下方，正文不滚动也不位移。
-    private var fwFixedBody: some View {
-        ViewThatFits(in: .vertical) {
-            fwFixedStack(compact: false)
-            fwFixedStack(compact: true)
-        }
-        // 弹窗打开时正文让位，只保留浮层与收起命中区。
-        .allowsHitTesting(fwPresentedPopup == nil)
-        .accessibilityHidden(fwPresentedPopup != nil)
-        .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
-            [.viewport: $0]
-        }
-    }
-
-    /// 紧凑变体只在常规排布放不下时启用，去掉与常显提醒重复的说明行。
-    private func fwFixedStack(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            fwPreflightSection
-            fwOptionsSection
-            if !compact {
-                Text("⚠️ 请注意固件是否正确，选错可能导致盒子变砖")
-                    .appFont(12)
-                    .foregroundStyle(Theme.warn)
-                    .fixedSize(horizontal: false, vertical: true)
+    /// 预检到解除写通道锁定固定排布；抽屉覆盖正文，不添加滚动余量或移动入口。
+    private var fwFixedArea: some View {
+        fwLowerBlock
+            // 吸收页面剩余高度，操作区保持顶对齐，常显提醒落在卡片底部。
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.bottom, 4)
+            .transformAnchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) { anchors, anchor in
+                anchors[.viewport] = anchor
             }
-            fwFlashControls
-            if !compact {
-                Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
-                    .appFont(12)
-                    .foregroundStyle(Theme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+            .allowsHitTesting(fwPresentedPopup == nil)
+            .accessibilityHidden(fwPresentedPopup != nil)
     }
 
     private func toggleFwPopup(_ popup: FirmwarePopup) {
@@ -1229,6 +1207,24 @@ struct ContentView: View {
         }
     }
 
+    /// 预检内包含完整固件说明，详情弹窗不推动下方布局。
+    private var fwLowerBlock: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            fwPreflightSection
+
+            Button("选择固件文件（.bin）") {
+                fwPopup = nil
+                showPicker = true
+            }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(otaBusy)
+
+            Divider().overlay(Theme.lineSoft)
+
+            fwFlashBlock
+        }
+    }
+
     /// 当前值始终显示，参数在局部弹窗中调整，关闭后保留设置。
     private var fwOptionsSection: some View {
         Button {
@@ -1275,25 +1271,28 @@ struct ContentView: View {
                 .appFont(12)
                 .foregroundStyle(Theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
-            Divider().overlay(Theme.lineSoft).padding(.vertical, 4)
-            Button("解除写通道锁定") {
-                Task { await engine.unlockWriteChannel() }
-            }
-            .buttonStyle(SecondaryButtonStyle())
-            .disabled(otaBusy || deviceOperationBusy)
-            .accessibilityIdentifier("firmware.unlock")
         }
     }
 
-    /// 勾选与刷写按钮常显；进度和阻塞原因就地替换，不推动下方提醒。
-    private var fwFlashControls: some View {
+    /// 刷写：参数弹窗入口 + 风险勾选 + 开始刷写，对齐镜像站「4 · 刷写」。
+    private var fwFlashBlock: some View {
         let sel = engine.selectedFirmware
         let pfOk = sel.map { preflight($0).ok } ?? false
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
+                .appFont(12)
+                .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
+                .fixedSize(horizontal: false, vertical: true)
+
+            fwOptionsSection
+
             if otaBusy {
                 ProgressView(value: engine.otaProgress)
                     .tint(Theme.accent)
                     .accessibilityLabel("固件刷写进度")
+                Text(otaStatusText)
+                    .appFont(13, weight: .medium, design: .monospaced)
+                    .foregroundStyle(Theme.accent2)
             }
 
             Button {
@@ -1315,7 +1314,6 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled(otaBusy)
             .accessibilityValue(flashAgree ? "已勾选" : "未勾选")
-            .accessibilityIdentifier("firmware.flash.agree")
 
             Button {
                 Task { await engine.flash() }
@@ -1325,16 +1323,24 @@ struct ContentView: View {
             .buttonStyle(PrimaryButtonStyle())
             .disabled(ble.state != .ready || sel == nil || !pfOk || !flashAgree
                       || otaBusy || deviceOperationBusy)
-            .accessibilityIdentifier("firmware.flash.start")
 
             if let why = fwBlockReason {
                 Text(why)
                     .appFont(12)
                     .foregroundStyle(Theme.dim)
-                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("firmware.flash.reason")
             }
+
+            Button("解除写通道锁定") {
+                Task { await engine.unlockWriteChannel() }
+            }
+            .buttonStyle(SecondaryButtonStyle())
+            .disabled(otaBusy || deviceOperationBusy)
+
+            Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
+                .appFont(12)
+                .foregroundStyle(Theme.dim)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -1428,7 +1434,8 @@ struct ContentView: View {
     }
 
     private var fwSelectionContent: some View {
-        LazyVStack(alignment: .leading, spacing: 8) {
+        // 完整排布后测量总高度，避免惰性列表的估算高度随滚动变化。
+        VStack(alignment: .leading, spacing: 8) {
             if !localFirmware.isEmpty {
                 Text("本机文件 · \(localFirmware.count)")
                     .appFont(12, weight: .semibold)
@@ -1491,13 +1498,6 @@ struct ContentView: View {
                 .foregroundStyle(Theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 6)
-            Button("从本机选 .bin 文件") {
-                fwPopup = nil
-                showPicker = true
-            }
-            .buttonStyle(SecondaryButtonStyle())
-            .disabled(otaBusy)
-            .accessibilityIdentifier("firmware.import")
         }
     }
 
