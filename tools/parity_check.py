@@ -140,11 +140,97 @@ REVISED_TEXT = {
 }
 
 
+def arm64_small_string_evidence(blob, text):
+    """Find a Swift small String in adjacent ARM64 registers, inside __TEXT,__text.
+
+    Short UTF-8 literals can become MOVZ/MOVN/MOVK immediates rather than a
+    contiguous cstring. Require both storage words, length/discriminator, a
+    bounded construction window and adjacent registers; never search data as code.
+    """
+    import struct
+    raw = text.encode("utf-8")
+    if not 0 < len(raw) <= 15 or len(blob) < 32 or blob[:4] != bytes.fromhex("cffaedfe"):
+        return None
+    if struct.unpack_from("<I", blob, 4)[0] != 0x0100000C:
+        return None
+    command_count, command_bytes = struct.unpack_from("<II", blob, 16)
+    command_end = 32 + command_bytes
+    if command_end > len(blob):
+        return None
+    offset = 32
+    sections = []
+    for _ in range(command_count):
+        if offset + 8 > command_end:
+            return None
+        command, size = struct.unpack_from("<II", blob, offset)
+        if size < 8 or offset + size > command_end:
+            return None
+        if command == 0x19 and size >= 72:
+            count = struct.unpack_from("<I", blob, offset + 64)[0]
+            if 72 + count * 80 > size:
+                return None
+            for index in range(count):
+                section = offset + 72 + index * 80
+                name = blob[section:section + 16].rstrip(b"\0")
+                segment = blob[section + 16:section + 32].rstrip(b"\0")
+                if name == b"__text" and segment == b"__TEXT":
+                    length = struct.unpack_from("<Q", blob, section + 40)[0]
+                    start = struct.unpack_from("<I", blob, section + 48)[0]
+                    if start % 4 or start + length > len(blob):
+                        return None
+                    sections.append((start, start + length))
+        offset += size
+    first_word = int.from_bytes(raw[:8].ljust(8, b"\0"), "little")
+    tail_word = int.from_bytes(raw[8:].ljust(7, b"\0"), "little")
+    discriminators = {0xA0 | len(raw), 0xE0 | len(raw)}
+    for start, end in sections:
+        registers = {}
+        for pc in range(start, end - 3, 4):
+            instruction = struct.unpack_from("<I", blob, pc)[0]
+            register = instruction & 31
+            if instruction & 0x1F800000 != 0x12800000:
+                # Conservative invalidation of possible destination registers.
+                registers.pop(register, None)
+                continue
+            width = 64 if instruction >> 31 else 32
+            opcode = (instruction >> 29) & 3
+            shift = ((instruction >> 21) & 3) * 16
+            immediate = (instruction >> 5) & 0xFFFF
+            mask = (1 << width) - 1
+            if register == 31 or shift >= width:
+                continue
+            if opcode == 2:
+                value, origin = (immediate << shift) & mask, pc
+            elif opcode == 0:
+                value, origin = (~(immediate << shift)) & mask, pc
+            elif opcode == 3 and register in registers:
+                previous, origin, _ = registers[register]
+                if pc - origin > 64:
+                    registers.pop(register, None)
+                    continue
+                value = ((previous & ~(0xFFFF << shift)) | (immediate << shift)) & mask
+            else:
+                registers.pop(register, None)
+                continue
+            registers[register] = (value, origin, pc)
+            left = registers.get(register - 1)
+            if (left and left[0] == first_word and pc - left[2] <= 64
+                    and value & 0x00FFFFFFFFFFFFFF == tail_word
+                    and value >> 56 in discriminators):
+                return {"section": "__TEXT,__text", "first_offset": left[2], "second_offset": pc,
+                        "registers": [register - 1, register], "utf8_bytes": len(raw)}
+    return None
+
+
+def contains_text(blob, text):
+    return text.encode("utf-8") in blob or arm64_small_string_evidence(blob, text) is not None
+
+
 def match_text(blob, text):
-    if text.encode("utf-8") in blob:
+    if contains_text(blob, text):
         return True, "FOUND  ", text
     replacement = REVISED_TEXT.get(text)
-    if replacement and replacement.encode("utf-8") in blob:
+    if replacement and contains_text(blob, replacement):
         return True, "REVISED", text + " → " + replacement
     return False, "MISSING", text
 
