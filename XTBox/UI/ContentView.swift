@@ -424,6 +424,8 @@ struct ContentView: View {
     }
 
     @State private var fwPopup: FirmwarePopup?
+    /// 只在面板实际呈现后互锁正文，避免几何暂未就绪时把入口锁死。
+    @State private var fwPresentedPopup: FirmwarePopup?
     @State private var flashAgree = false
     @State private var localFirmware: [URL] = []
     @State private var diagnosticsOpen = false
@@ -1018,6 +1020,8 @@ struct ContentView: View {
                         .frame(width: triggerBounds.width, height: triggerBounds.height)
                         .offset(x: triggerBounds.minX, y: triggerBounds.minY)
                         .accessibilityLabel("关闭\(popup.title)弹窗")
+                        .accessibilityIdentifier(fwPresentedPopup == popup
+                            ? "firmware.trigger.\(popup)" : "firmware.dismiss.trigger.\(popup)")
                     }
                     // 滚动定位完成前不把浮层画到入口或可视区之外。
                     if (popup == .selection || triggerBounds.minY >= viewportBounds.minY - 1),
@@ -1035,6 +1039,10 @@ struct ContentView: View {
                             }
                         }
                         .id(popup)
+                        .onAppear { fwPresentedPopup = popup }
+                        .onDisappear {
+                            if fwPresentedPopup == popup { fwPresentedPopup = nil }
+                        }
                         .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2))
                         .frame(maxHeight: min(AppLayout.firmwareListHeight, availableHeight), alignment: .top)
                         .offset(x: AppLayout.cardInset, y: top)
@@ -1061,11 +1069,12 @@ struct ContentView: View {
                 }
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .id(engine.selectedFirmware?.id)
-                .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
-                    [.viewport: $0]
+                // 保留滚动内容里的入口锚点；anchorPreference 会覆盖同 key 的后代值。
+                .transformAnchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) { anchors, anchor in
+                    anchors[.viewport] = anchor
                 }
-                .allowsHitTesting(fwPopup == nil)
-                .accessibilityHidden(fwPopup != nil)
+                .allowsHitTesting(fwPresentedPopup == nil)
+                .accessibilityHidden(fwPresentedPopup != nil)
                 .onChange(of: fwPopup) { popup in
                     guard let popup, popup != .selection else { return }
                     // 等末尾余量参与布局后再定位，靠后的参数入口也能留出面板空间。
@@ -1088,7 +1097,10 @@ struct ContentView: View {
     }
 
     private func closeFwPopup() {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { fwPopup = nil }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+            fwPopup = nil
+            fwPresentedPopup = nil
+        }
     }
 
     /// 一行显示当前固件与预检结论，点按打开选择固件弹窗。
@@ -1142,6 +1154,7 @@ struct ContentView: View {
         .accessibilityLabel(sel.map { "当前固件：\($0.url?.lastPathComponent ?? $0.label)" } ?? "未选择固件")
         .accessibilityValue(fwPopup == .selection ? "列表已展开" : "列表已收起")
         .accessibilityHint(fwPopup == .selection ? "点按收起固件列表" : "点按展开内置固件和本机文件")
+        .accessibilityIdentifier("firmware.trigger.selection")
     }
 
     /// 自动预检持续生效，结论常显，详细数据在局部弹窗内查看。
@@ -1181,6 +1194,7 @@ struct ContentView: View {
         }
         .accessibilityValue(fwPopup == .preflight ? "已展开" : "已收起")
         .accessibilityHint("点按查看预检详情弹窗")
+        .accessibilityIdentifier("firmware.trigger.preflight")
     }
 
     private var fwPreflightDetails: some View {
@@ -1212,14 +1226,17 @@ struct ContentView: View {
             fwPreflightSection
 
             if let fw = sel, !fw.note.isEmpty {
-                Button("展开说明") {
+                Button {
                     toggleFwPopup(.notes)
+                } label: {
+                    Text("展开说明")
+                        .appFont(12, weight: .medium)
+                        .foregroundStyle(Theme.accent2)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .appFont(12, weight: .medium)
-                .foregroundStyle(Theme.accent2)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+                .accessibilityIdentifier("firmware.trigger.notes")
                 .id(FirmwarePopup.notes)
                 .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
                     [.trigger(.notes): $0]
@@ -1273,6 +1290,7 @@ struct ContentView: View {
         }
         .accessibilityValue(fwPopup == .options ? "已展开" : "已收起")
         .accessibilityHint("点按打开刷写参数弹窗")
+        .accessibilityIdentifier("firmware.trigger.options")
     }
 
     private var fwOptionsDetails: some View {
@@ -1407,12 +1425,15 @@ struct ContentView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
-                Button("收起") { closeFwPopup() }
-                    .appFont(13, weight: .medium)
-                    .foregroundStyle(Theme.accent2)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                Button { closeFwPopup() } label: {
+                    Text("收起")
+                        .appFont(13, weight: .medium)
+                        .foregroundStyle(Theme.accent2)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("firmware.popup.close.\(popup)")
                     .layoutPriority(1)
                     .accessibilityLabel("关闭\(popup.title)弹窗")
             }
@@ -1438,6 +1459,7 @@ struct ContentView: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.lineSoft, lineWidth: 1))
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("firmware.popup.\(popup)")
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { closeFwPopup() }
         .transition(.opacity)
@@ -1492,6 +1514,7 @@ struct ContentView: View {
                         firmwareRow(fw)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("firmware.choice.\(fw.id)")
                     .accessibilityAddTraits(engine.selectedFirmware?.id == fw.id ? .isSelected : [])
                     Divider().overlay(Theme.lineSoft)
                 }

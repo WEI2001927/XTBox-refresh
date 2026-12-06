@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +38,98 @@ jobs:
             tools/ble_reply_regression.swift \
             -o check/regressions/ble-reply
           check/regressions/ble-reply
+
+      - name: Prepare iPhone 13 Pro Max simulator
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mkdir -p check/firmware-ui-screenshots check/ui-attachments
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          def sim_json(*args):
+              return json.loads(subprocess.check_output(["xcrun", "simctl", *args, "-j"], text=True))
+
+          device_type = "com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro-Max"
+          types = sim_json("list", "devicetypes")["devicetypes"]
+          if not any(t["identifier"] == device_type for t in types):
+              raise SystemExit("Required iPhone 13 Pro Max device type is missing; no device substitution is permitted")
+          runtimes = [r for r in sim_json("list", "runtimes")["runtimes"]
+                      if r.get("isAvailable", False) and ".SimRuntime.iOS-" in r["identifier"]]
+          if not runtimes:
+              raise SystemExit("No available iOS simulator runtime; install an iOS runtime before testing")
+          runtime = max(runtimes, key=lambda r: tuple(int(n) for n in re.findall(r"\d+", r["version"])))
+          devices = sim_json("list", "devices", "available")["devices"].get(runtime["identifier"], [])
+          matches = [d for d in devices if d.get("deviceTypeIdentifier") == device_type]
+          created = not matches
+          if matches:
+              device = sorted(matches, key=lambda d: (d.get("state") != "Booted", d["udid"]))[0]
+              udid = device["udid"]
+              state = device.get("state")
+          else:
+              udid = subprocess.check_output(["xcrun", "simctl", "create", "iPhone 13 Pro Max", device_type,
+                                              runtime["identifier"]], text=True).strip()
+              state = "Shutdown"
+          Path("check/firmware-ui-simulator.json").write_text(json.dumps({
+              "device_type": device_type, "udid": udid, "runtime": runtime, "created": created
+          }, indent=2) + "\n")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write("FIRMWARE_UI_SIMULATOR_UDID=" + udid + "\n")
+          print("Firmware UI simulator: iPhone 13 Pro Max / " + runtime["name"] + " / " + udid, flush=True)
+          if state != "Booted":
+              subprocess.run(["xcrun", "simctl", "boot", udid], check=True)
+          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True)
+          PY
+
+      - name: UI regression test firmware popups
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project XTBox.xcodeproj \
+            -scheme XTBox \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=${FIRMWARE_UI_SIMULATOR_UDID:?}" \
+            -derivedDataPath build-ui \
+            -resultBundlePath check/firmware-ui.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:XTBoxUITests/FirmwarePopupUITests \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | tee check/firmware-ui-test.log
+
+      - name: Collect UI simulator screenshots and attachments
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p check/firmware-ui-screenshots check/ui-attachments
+          xcrun simctl list devices -j > check/firmware-ui-screenshots/devices.json || true
+          if [ -n "${FIRMWARE_UI_SIMULATOR_UDID:-}" ]; then
+            xcrun simctl io "$FIRMWARE_UI_SIMULATOR_UDID" screenshot \
+              check/firmware-ui-screenshots/simulator-final.png || true
+          fi
+          if [ -d check/firmware-ui.xcresult ]; then
+            xcrun xcresulttool export attachments \
+              --path check/firmware-ui.xcresult --output-path check/ui-attachments
+          fi
+
+      - name: Upload UI simulator regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xtbox-firmware-ui-regression
+          path: |
+            check/firmware-ui.xcresult
+            check/ui-attachments/
+            check/firmware-ui-screenshots/
+            check/firmware-ui-test.log
+            check/firmware-ui-simulator.json
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Build (no signing)
         run: |

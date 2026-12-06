@@ -12,14 +12,20 @@
 
 ---
 
-## 当前修订（锚定浮层与开关状态同步，待云端构建）
+## 当前点击修复 · 2.0 (3)
+
+修复预检、展开说明、刷写参数入口的锚点被滚动容器覆盖，以及面板尚未显示便锁定正文的问题；四个入口仍为下方浮层，不推动正文。新增 iPhone 13 Pro Max 模拟器实际点击回归，工作流在 UI 与原协议回归通过后构建 IPA。原因、改动和验证范围见 [固件浮层点击修复](docs/固件浮层点击修复.md)。
+
+## 上轮修订记录 · build 2（开关状态同步）
 
 以 iPhone 13 Pro Max 竖屏 428 × 926 pt 为主要适配目标。连接卡按内容收紧，连接页剩余空间均分到三段实车测试须知的上下留白；内容超出可用高度时两卡整组滚动，须知无独立滚动窗口。
 选择固件、预检详情、刷写参数和完整说明共用同款局部浮层，分别锚定在各自触发行下方，每次只开一个，最高 288 pt，短内容按自然高度收紧，打开时不推移正文。预检结论与当前参数常显；说明入口为「展开说明」，页面不再显示说明摘要。触发行与底部「刷写期间不支持中止」完整提醒保留；关闭浮层保留参数，安全区、Dynamic Type、44 pt 触控区域及忙碌互锁保留。
 
 七项开关以设备回读的 `engine.flags` / `status` 显示，未同步时为未知并禁写；特殊项提示「需固件支持」，不再根据待刷文件名锁定设备功能。读取只发送查询，不发送设置探针；写前刷新、保留其他网页更改的无关位，写后回读确认，保存 ACK 超时继续查询而不重发保存。协议细节与验证范围见 [复刻说明](docs/复刻说明.md)。
 
-**本轮云端构建与 Swift 回归尚未完成，未进行模拟器或实机蓝牙验证，功能实车效果未知。** 上一版提交 `24b4fffba8358bee4b4bdd5708726451bbeafbc5` 的 [历史 Actions 构建](https://github.com/WEI2001927/xtbox-rebuild/actions/runs/47617753212) 已通过 Xcode 16.4 / iPhoneOS 18.5 Release 构建，历史 IPA 为 920,352 字节；该记录不代表本轮源码已构建。
+**本轮两组真实 Swift 回归及完整 iOS Release 构建已通过。** 最终提交 `6edfd2a918be4da8c2d5ff006e7f41ac9a0360a2`，[Actions run `47625150764`](https://github.com/WEI2001927/xtbox-rebuild/actions/runs/47625150764)，Artifact `15976374621`；Xcode 16.4 / iPhoneOS 18.5，未签名 arm64、最低 iOS 15.0。当前 IPA 为 955,608 字节，SHA256 `f6f4be0eaa86d3d570784f129ff4713201c86136b194d1376b5417147a6f3543`。49 个提交源已核对，包内 12 个固件共 653,224 字节逐字节一致；73 个语料检查点（43 / 25 / 5，含 7 个明确 `REVISED` 替换）通过，不代表所有文案逐字原样。未进行模拟器或实机蓝牙验证，功能实车效果未知。上一版 `24b4fff` / run `47617753212` 保留为历史记录。
+
+本次四份文档修改仅为构建后完成状态补记，文档补记已纳入最终源码 ZIP，未额外推送或触发构建，不影响已编译源码；上轮构建时 Swift、资源、项目、工作流及 parity 测试与上述提交一致。本轮 build 3 的点击修复见《固件浮层点击修复》，上述 run 与 SHA256 仅标识历史 build 2。
 详细变更、HIG 依据及验收清单见 [UI 适配评审](docs/UI适配评审.md)。
 
 ## 一分钟构建
@@ -91,7 +97,7 @@ python3 tools/parity_check.py path/to/any.ipa
 
 输出原版、镜像站与安全须知各检查点的匹配结果；`MISSING 0` 表示检查项齐全，`REVISED` 表示命中已记录的旧→新替换，不等于所有文案逐字一致。替换项不通过向二进制塞回旧字样来满足检查。
 
-Actions 在构建 App 前编译并运行 `tools/switch_sync_regression.swift`（实际 Core / Catalog / Engine + mock BLE，288 组快照、256 个 flags 字节及写入/回读/重连场景）和 `tools/ble_reply_regression.swift`（实际 BLE 队列与 `XTCont`）。本轮结果待云端执行；这些软件回归不代替硬件验收。
+Actions 在构建 App 前编译并运行 `tools/switch_sync_regression.swift`（实际 Core / Catalog / Engine + mock BLE，288 组快照、256 个 flags 字节及写入/回读/重连场景）和 `tools/ble_reply_regression.swift`（实际 BLE 队列与 `XTCont`）。两组测试已在最终 Actions run `47625150764` 通过：288 snapshots、4,776 assertions、256 bit_patterns，实际 BLE 队列 / `XTCont` 回归通过；这些软件回归不代替硬件验收。
 
 ---
 
