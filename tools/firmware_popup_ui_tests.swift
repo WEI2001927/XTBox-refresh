@@ -82,8 +82,8 @@ final class FirmwarePopupUITests: XCTestCase {
         }
         XCTAssertEqual(modePicker.buttons.count, 3, "Use the three native segmented buttons")
         for mode in modes { try assertButton(segment(mode.key), "Mode \(mode.label)") }
-        try waitForStableLayout()
-        fixedFrames = measuredFixedFrames()
+        let baseline = try waitForStableLayout()
+        fixedFrames = measuredFixedFrames(in: baseline)
         XCTAssertEqual(fixedFrames.count, fixedElements().count, "Every fixed anchor needs a real frame")
         recordFrames(fixedFrames, name: "baseline")
         try checkpoint("default-preflight")
@@ -460,20 +460,97 @@ final class FirmwarePopupUITests: XCTestCase {
         + ["连接", "固件", "开关", "日志"].map { ("dock-\($0)", app.buttons[$0]) }
     }
 
-    private func measuredFixedFrames() -> [String: CGRect] {
-        Dictionary(uniqueKeysWithValues: fixedElements().compactMap { name, item in
-            guard item.exists else { return nil }
-            let frame = item.frame
-            guard !frame.isEmpty, !frame.isNull else { return nil }
-            return (name, frame)
+    // Public XCTest snapshot APIs only. Snapshot attributes are immutable captured
+    // values; hit testing deliberately remains on live XCUIElement proxies below.
+    // https://developer.apple.com/documentation/xcuiautomation/xcuielementsnapshotproviding/snapshot()
+    // https://developer.apple.com/documentation/xcuiautomation/xcuielementsnapshot/children
+    // https://developer.apple.com/documentation/xcuiautomation/xcuielementattributes
+    private struct CapturedNode {
+        let identifier: String
+        let elementType: XCUIElement.ElementType
+        let label: String
+        let value: Any?
+        let isEnabled: Bool
+        let isSelected: Bool
+        let frame: CGRect
+        let children: [CapturedNode]
+
+        init(_ snapshot: any XCUIElementSnapshot) {
+            identifier = snapshot.identifier
+            elementType = snapshot.elementType
+            label = snapshot.label
+            value = snapshot.value
+            isEnabled = snapshot.isEnabled
+            isSelected = snapshot.isSelected
+            frame = snapshot.frame
+            children = snapshot.children.map { CapturedNode($0) }
+        }
+
+        var flattened: [CapturedNode] { [self] + children.flatMap { $0.flattened } }
+    }
+
+    private struct CapturedTree {
+        let nodes: [CapturedNode]
+        init(_ root: any XCUIElementSnapshot) { nodes = CapturedNode(root).flattened }
+
+        func node(id: String) -> CapturedNode? {
+            nodes.first { $0.identifier == id }
+        }
+
+        func node(prefix: String, type: XCUIElement.ElementType? = nil) -> CapturedNode? {
+            nodes.first { $0.identifier.hasPrefix(prefix) && (type == nil || $0.elementType == type) }
+        }
+
+        func node(label: String, type: XCUIElement.ElementType) -> CapturedNode? {
+            nodes.first { $0.label == label && $0.elementType == type }
+        }
+
+        var window: CapturedNode? { nodes.first { $0.elementType == .window } }
+    }
+
+    // Mirrors all 14 original fixedElements() selectors against the same AX tree.
+    // No coordinates, descriptions, query-string parsing, or fabricated nodes.
+    private func capturedFixedNode(_ key: String, in tree: CapturedTree) -> CapturedNode? {
+        switch key {
+        case "header": return tree.node(label: "小特盒子 2.0", type: .staticText)
+        case "selection-trigger": return tree.node(id: "firmware.trigger.selection")
+        case "mode-picker": return tree.nodes.first {
+            $0.identifier == "firmware.mode" && $0.elementType == .segmentedControl
+        }
+        case "workspace": return tree.node(prefix: "firmware.workspace.")
+        case "page-previous": return tree.node(prefix: "firmware.page.previous.", type: .button)
+        case "page-next": return tree.node(prefix: "firmware.page.next.", type: .button)
+        case "page-indicator": return tree.node(prefix: "firmware.pager.")
+        case "agreement": return tree.node(id: "firmware.agreement")
+        case "start": return tree.node(id: "firmware.start")
+        case "warning": return tree.node(id: "firmware.warning")
+        default:
+            guard key.hasPrefix("dock-") else { return nil }
+            return tree.node(label: String(key.dropFirst("dock-".count)), type: .button)
+        }
+    }
+
+    private func measuredFixedFrames(in tree: CapturedTree) -> [String: CGRect] {
+        Dictionary(uniqueKeysWithValues: fixedElements().compactMap { name, _ in
+            guard let node = capturedFixedNode(name, in: tree),
+                  !node.frame.isEmpty, !node.frame.isNull else { return nil }
+            return (name, node.frame)
         })
     }
 
-    private func waitForStableLayout() throws {
+    private func waitForStableLayout() throws -> CapturedTree {
         var previous: [String: CGRect] = [:]
         var stableSince: Date?
+        var latest: CapturedTree?
         try require("All fixed frames remain stable for at least 0.4 seconds", timeout: 8) {
-            let frames = self.measuredFixedFrames()
+            // One public remote snapshot per stability sample, with a fresh tree on
+            // every poll. The accepted final sample is reused for all assertions.
+            guard let snapshot = try? self.app.snapshot() else {
+                stableSince = nil
+                return false
+            }
+            let tree = CapturedTree(snapshot)
+            let frames = self.measuredFixedFrames(in: tree)
             guard frames.count == self.fixedElements().count else {
                 stableSince = nil
                 return false
@@ -486,60 +563,102 @@ final class FirmwarePopupUITests: XCTestCase {
             previous = frames
             if !unchanged { stableSince = nil; return false }
             if stableSince == nil { stableSince = Date() }
+            latest = tree
             return Date().timeIntervalSince(stableSince!) >= 0.4
         }
+        return try XCTUnwrap(latest, "A fresh final stable snapshot is required")
+    }
+
+    private func assertCapturedInApplication(_ node: CapturedNode, _ name: String,
+                                              window: CGRect) {
+        let frame = node.frame
+        XCTAssertFalse(frame.isEmpty, "\(name) has a nonempty visible frame")
+        XCTAssertFalse(frame.isNull, "\(name) has a real captured frame")
+        XCTAssertGreaterThanOrEqual(frame.minX, window.minX - 1, "\(name) left clipped")
+        XCTAssertGreaterThanOrEqual(frame.minY, window.minY - 1, "\(name) top clipped")
+        XCTAssertLessThanOrEqual(frame.maxX, window.maxX + 1, "\(name) right clipped")
+        XCTAssertLessThanOrEqual(frame.maxY, window.maxY + 1, "\(name) bottom clipped")
+    }
+
+    private func assertCapturedButton(_ node: CapturedNode, live item: XCUIElement,
+                                      _ name: String, window: CGRect, enabled: Bool = true) throws {
+        // Snapshot presence does not establish real hit reachability.
+        try require("\(name) is visible and hittable") { item.isHittable }
+        XCTAssertEqual(node.isEnabled, enabled, "\(name) enabled state")
+        XCTAssertGreaterThanOrEqual(node.frame.width, 44 - 0.5, "\(name) needs a 44pt touch target")
+        XCTAssertGreaterThanOrEqual(node.frame.height, 44 - 0.5, "\(name) needs a 44pt touch target")
+        assertCapturedInApplication(node, name, window: window)
     }
 
     private func checkpoint(_ name: String) throws {
-        try waitForStableLayout()
-        XCTAssertEqual(app.scrollViews.count, 0, "Firmware page contains no ScrollView (system document picker is not open)")
-        XCTAssertEqual(app.tables.count, 0, "Firmware page contains no List/table")
-        XCTAssertEqual(app.collectionViews.count, 0, "Firmware page contains no scrolling collection/List")
-        let frames = measuredFixedFrames()
-        for (key, item) in fixedElements() {
-            try assertInApplication(item, "Fixed \(key)")
+        let tree = try waitForStableLayout()
+        let window = try XCTUnwrap(tree.window, "Application window is in the snapshot").frame
+        // Exactly the original count==0 coverage, from the full application tree.
+        XCTAssertEqual(tree.nodes.filter { $0.elementType == .scrollView }.count, 0,
+                       "Firmware page contains no ScrollView (system document picker is not open)")
+        XCTAssertEqual(tree.nodes.filter { $0.elementType == .table }.count, 0,
+                       "Firmware page contains no List/table")
+        XCTAssertEqual(tree.nodes.filter { $0.elementType == .collectionView }.count, 0,
+                       "Firmware page contains no scrolling collection/List")
+        let frames = measuredFixedFrames(in: tree)
+        for (key, _) in fixedElements() {
+            let node = try XCTUnwrap(capturedFixedNode(key, in: tree), "Fixed \(key) exists")
+            assertCapturedInApplication(node, "Fixed \(key)", window: window)
             guard let original = fixedFrames[key], let current = frames[key] else {
                 XCTFail("Missing fixed frame: \(key)")
                 throw FirmwareUIError.failed("Missing \(key) geometry")
             }
             XCTAssertEqual(current.minY, original.minY, accuracy: 1, "\(name): \(key) minY moved")
             XCTAssertEqual(current.maxY, original.maxY, accuracy: 1, "\(name): \(key) maxY moved")
-            if key != "page-indicator" { // Page-count digit width can legitimately change.
+            if key != "page-indicator" { // Same original allowance for page-count width.
                 XCTAssertEqual(current.minX, original.minX, accuracy: 1, "\(name): \(key) minX moved")
                 XCTAssertEqual(current.maxX, original.maxX, accuracy: 1, "\(name): \(key) maxX moved")
             }
         }
-        try assertButton(element("firmware.trigger.selection"), "Fixed selection trigger")
-        try assertButton(element("firmware.agreement"), "Fixed risk agreement")
-        try assertButton(element("firmware.start"), "Fixed start", enabled: false)
-        XCTAssertFalse(element("firmware.start").isEnabled, "Start is disabled while offline")
-        for label in ["连接", "固件", "开关", "日志"] { try assertButton(app.buttons[label], "Dock \(label)") }
-        try assertWarning()
-        for key in ["notes", "preflight"] where element("firmware.reading.\(key)").exists {
-            let reading = element("firmware.reading.\(key)")
+        let trigger = try XCTUnwrap(tree.node(id: "firmware.trigger.selection"))
+        let agreement = try XCTUnwrap(tree.node(id: "firmware.agreement"))
+        let start = try XCTUnwrap(tree.node(id: "firmware.start"))
+        try assertCapturedButton(trigger, live: element("firmware.trigger.selection"),
+                                 "Fixed selection trigger", window: window)
+        try assertCapturedButton(agreement, live: element("firmware.agreement"),
+                                 "Fixed risk agreement", window: window)
+        try assertCapturedButton(start, live: element("firmware.start"),
+                                 "Fixed start", window: window, enabled: false)
+        XCTAssertFalse(start.isEnabled, "Start is disabled while offline")
+        for label in ["连接", "固件", "开关", "日志"] {
+            let dockButton = try XCTUnwrap(tree.node(label: label, type: .button))
+            try assertCapturedButton(dockButton, live: app.buttons[label], "Dock \(label)", window: window)
+        }
+        try assertCapturedWarning(in: tree, window: window)
+        for key in ["notes", "preflight"] {
+            guard let reading = tree.node(id: "firmware.reading.\(key)") else { continue }
             XCTAssertFalse(reading.label.isEmpty, "Reading page contains actual content")
-            XCTAssertTrue(reading.isHittable, "Reading page is visible without a gesture")
-            try assertInApplication(reading, "\(key) reading page")
-            let container = workspace(key).frame
+            XCTAssertTrue(element("firmware.reading.\(key)").isHittable,
+                          "Reading page is visible without a gesture")
+            assertCapturedInApplication(reading, "\(key) reading page", window: window)
+            let container = try XCTUnwrap(tree.node(id: "firmware.workspace.\(key)")).frame
+            let previous = try XCTUnwrap(tree.node(id: "firmware.page.previous.\(key)")).frame
             XCTAssertGreaterThanOrEqual(reading.frame.minY, container.minY - 1)
-            XCTAssertLessThanOrEqual(reading.frame.maxY, pageButton("previous", key).frame.minY + 1,
+            XCTAssertLessThanOrEqual(reading.frame.maxY, previous.minY + 1,
                                      "Paginated text must fit above its page controls")
         }
         recordFrames(frames, name: name)
         capture(name)
     }
 
-    private func assertWarning() throws {
-        let warning = element("firmware.warning")
-        try require("Complete persistent warning is exposed") {
-            warning.exists && warning.isHittable && warning.label.contains(self.completeWarning)
-        }
+    private func assertCapturedWarning(in tree: CapturedTree, window: CGRect) throws {
+        let warning = try XCTUnwrap(tree.node(id: "firmware.warning"), "Complete persistent warning exists")
+        XCTAssertTrue(warning.label.contains(completeWarning), "Complete persistent warning is exposed")
+        try require("Complete persistent warning is hittable") { self.element("firmware.warning").isHittable }
         XCTAssertFalse(warning.label.contains("…"), "Do not truncate the persistent warning")
-        try assertInApplication(warning, "Complete warning")
-        let dockTop = ["连接", "固件", "开关", "日志"].map { app.buttons[$0].frame.minY }.min()!
+        assertCapturedInApplication(warning, "Complete warning", window: window)
+        let dockTop = try ["连接", "固件", "开关", "日志"].map { label in
+            try XCTUnwrap(tree.node(label: label, type: .button)).frame.minY
+        }.min().unwrap("Four dock buttons exist")
         XCTAssertLessThanOrEqual(warning.frame.maxY, dockTop + 1, "Warning must be entirely above the global dock")
         for id in ["firmware.agreement", "firmware.start"] {
-            let overlap = warning.frame.intersection(element(id).frame)
+            let control = try XCTUnwrap(tree.node(id: id))
+            let overlap = warning.frame.intersection(control.frame)
             XCTAssertTrue(overlap.isNull || overlap.width <= 1 || overlap.height <= 1,
                           "Warning must not overlap \(id)")
         }

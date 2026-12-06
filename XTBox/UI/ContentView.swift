@@ -1243,28 +1243,40 @@ struct ContentView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
                 if fwChoosing {
-                    Button("导入") {
+                    Button {
                         fwChoosing = false
                         showPicker = true
+                    } label: {
+                        Text("导入")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(FirmwareInk.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(FirmwareInk.accent)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .buttonStyle(.plain)
                     .disabled(otaBusy)
                     .accessibilityLabel("导入 .bin 文件")
                     .accessibilityIdentifier("firmware.import")
-                    Button("完成") { fwChoosing = false }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(FirmwareInk.accent)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .accessibilityIdentifier("firmware.selection.done")
-                } else if fwPane == .options {
-                    Button("解锁通道") {
-                        Task { await engine.unlockWriteChannel() }
+                    Button { fwChoosing = false } label: {
+                        Text("完成")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(FirmwareInk.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(FirmwareInk.accent)
-                    .frame(minHeight: 44)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("firmware.selection.done")
+                } else if fwPane == .options {
+                    Button {
+                        Task { await engine.unlockWriteChannel() }
+                    } label: {
+                        Text("解锁通道")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(FirmwareInk.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     .disabled(otaBusy || deviceOperationBusy)
                     .accessibilityLabel("解除写通道锁定")
                     .accessibilityIdentifier("firmware.unlock")
