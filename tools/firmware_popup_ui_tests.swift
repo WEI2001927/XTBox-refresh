@@ -1,11 +1,17 @@
 import XCTest
 
-/// Runs against the shipped SwiftUI screens, without Bluetooth or injected UI state.
+/// Exercises the real, offline firmware workspace. No Bluetooth connection, injected
+/// selection, scroll-to helper, or gesture-based navigation is used.
+/// Keep this class/file name: the existing CI project installs this source verbatim.
 final class FirmwarePopupUITests: XCTestCase {
     private var app: XCUIApplication!
     private var variant = "unstarted"
     private var interruptionMonitor: NSObjectProtocol?
-    private let firstFirmwareID = "mcu_1.1.49_dialcompat_unlocked"
+    private var fixedFrames: [String: CGRect] = [:]
+    private let modes = [(key: "preflight", label: "预检"),
+                         (key: "notes", label: "说明"),
+                         (key: "options", label: "参数")]
+    private let completeWarning = "刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -19,11 +25,11 @@ final class FirmwarePopupUITests: XCTestCase {
     override func tearDownWithError() throws {
         if let run = testRun, run.failureCount > 0 {
             capture("failure")
-            print("FIRMWARE_UI_FAILURE_HIERARCHY \(variant)\n\(app.debugDescription)")
             let hierarchy = XCTAttachment(string: app.debugDescription)
-            hierarchy.name = "\(variant)-accessibility-hierarchy"
+            hierarchy.name = "firmware-\(variant)-failure-hierarchy"
             hierarchy.lifetime = .keepAlways
             add(hierarchy)
+            print("FIRMWARE_FIXED_UI_FAILURE \(variant)\n\(app.debugDescription)")
         }
         if let monitor = interruptionMonitor { removeUIInterruptionMonitor(monitor) }
         interruptionMonitor = nil
@@ -31,15 +37,34 @@ final class FirmwarePopupUITests: XCTestCase {
         app = nil
     }
 
-    func testFourFirmwarePopupsAtDefaultTextSize() throws {
-        try runFirmwareFlow(category: "UICTContentSizeCategoryL", name: "default")
+    func testFixedFirmwareWorkspaceAtDefaultTextSize() throws {
+        try runFixedWorkspace(category: "UICTContentSizeCategoryL", name: "default")
     }
 
-    func testFourFirmwarePopupsAtLargeTextSize() throws {
-        try runFirmwareFlow(category: "UICTContentSizeCategoryXXXL", name: "XXXL")
+    func testFixedFirmwareWorkspaceAtXXXLTextSize() throws {
+        try runFixedWorkspace(category: "UICTContentSizeCategoryXXXL", name: "XXXL")
     }
 
-    private func runFirmwareFlow(category: String, name: String) throws {
+    func testFixedFirmwareWorkspaceAtAccessibilityXXXLTextSize() throws {
+        try launchFirmware(category: "UICTContentSizeCategoryAccessibilityXXXL", name: "AXXXXL")
+        try openSelection()
+        try exercisePager("selection", mustHaveNext: true)
+        let choice = try visibleChoices().first.unwrap("Firmware choice at maximum accessibility text")
+        try tap(choice, "Select firmware at maximum accessibility text")
+        try expectWorkspace("preflight")
+        try expectSelectedMode("preflight")
+        let title = try selectedTitle()
+        for key in ["preflight", "notes", "options"] {
+            try chooseMode(key)
+            try exercisePager(key, mustHaveNext: true)
+            try assertSelection(title: title, agreed: false)
+            try checkpoint("accessibility-\(key)")
+        }
+        try setAgreement(true)
+        try checkpoint("accessibility-completed")
+    }
+
+    private func launchFirmware(category: String, name: String) throws {
         variant = name
         app.launchArguments = [
             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
@@ -49,191 +74,506 @@ final class FirmwarePopupUITests: XCTestCase {
         let systemAlert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
         if systemAlert.waitForExistence(timeout: 3) { _ = dismissBluetoothPermission(systemAlert) }
 
-        // The app launches on the connection page; navigate using its real dock button.
-        let firmwareTab = app.buttons["固件"]
-        try require("Firmware dock button is tappable") { firmwareTab.exists && firmwareTab.isHittable }
-        firmwareTab.tap()
-        try require("Firmware selection trigger appears") { self.trigger("selection").exists }
-
-        // Verify explicit dismissal as well as selecting a bundled firmware row.
-        try open("selection")
-        let firstChoice = popup("selection").buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH %@", "firmware.choice.")
-        ).firstMatch
-        try require("First bundled firmware choice is visible") { firstChoice.exists && firstChoice.isHittable }
-        XCTAssertEqual(firstChoice.identifier, "firmware.choice.\(firstFirmwareID)")
-        try close("selection")
-        try open("selection", suffix: "choose")
-        let choice = app.buttons["firmware.choice.\(firstFirmwareID)"]
-        try require("Bundled firmware can be selected") { choice.exists && choice.isHittable }
-        choice.tap()
-        try require("Selecting firmware dismisses the list") { !self.popup("selection").exists }
-        try require("Selected firmware is reflected in the selection trigger") {
-            self.trigger("selection").label.contains(self.firstFirmwareID)
+        try tap(app.buttons["固件"], "Firmware dock")
+        try expectWorkspace("preflight")
+        try expectSelectedMode("preflight")
+        try require("Native segmented Picker firmware.mode is visible") {
+            self.modePicker.exists && self.modePicker.isHittable
         }
+        XCTAssertEqual(modePicker.buttons.count, 3, "Use the three native segmented buttons")
+        for mode in modes { try assertButton(segment(mode.key), "Mode \(mode.label)") }
+        try waitForStableLayout()
+        fixedFrames = measuredFixedFrames()
+        XCTAssertEqual(fixedFrames.count, fixedElements().count, "Every fixed anchor needs a real frame")
+        recordFrames(fixedFrames, name: "baseline")
+        try checkpoint("default-preflight")
+        try assertAgreement(false)
+    }
 
-        try open("preflight")
-        let fileName = popup("preflight").staticTexts["文件名"]
-        try require("Preflight content is visible") { fileName.exists && fileName.isHittable }
-        let selectedName = popup("preflight").staticTexts["\(firstFirmwareID).bin"]
-        try require("Preflight shows the selected file") { selectedName.exists && selectedName.isHittable }
-        capture("preflight-content")
-        try close("preflight")
+    private func runFixedWorkspace(category: String, name: String) throws {
+        try launchFirmware(category: category, name: name)
 
-        // Exercise presentation lifecycle across the real dock and between panels.
-        try open("preflight", suffix: "before-tab-switch")
-        let connectionTab = app.buttons["连接"]
-        try require("Connection dock button remains usable") { connectionTab.exists && connectionTab.isHittable }
-        connectionTab.tap()
-        try require("Leaving firmware dismisses its panel") { !self.popup("preflight").exists }
-        firmwareTab.tap()
-        try open("preflight", suffix: "after-tab-switch")
-        try open("selection", suffix: "replaces-preflight")
-        try close("selection")
-        try open("preflight", suffix: "after-selection-close")
-        try close("preflight")
+        // Swipes are negative tests only. All navigation below uses explicit buttons.
+        app.swipeUp()
+        try checkpoint("after-swipe-up")
+        try expectWorkspace("preflight")
+        try expectSelectedMode("preflight")
+        app.swipeDown()
+        try checkpoint("after-swipe-down")
+        try expectWorkspace("preflight")
+        try expectSelectedMode("preflight")
 
-        try open("notes")
-        let note = popup("notes").staticTexts.matching(
-            NSPredicate(format: "label BEGINSWITH %@", "这是作者")
-        ).firstMatch
-        try require("Selected firmware explanation is visible") { note.exists && note.isHittable }
-        capture("notes-content")
-        try close("notes")
+        // All modes must work before selection. A mode tap also exits selection.
+        for key in ["notes", "options", "preflight"] {
+            try openSelection()
+            try chooseMode(key)
+            try checkpoint("empty-\(key)")
+        }
+        try openSelection()
+        try assertButton(element("firmware.import"), "Import firmware")
+        try assertButton(element("firmware.selection.done"), "Done selecting firmware")
+        try exercisePager("selection", mustHaveNext: true)
+        try tap(element("firmware.selection.done"), "Done selecting firmware")
+        try expectWorkspace("preflight")
+        try expectSelectedMode("preflight")
+        try checkpoint("selection-done")
 
-        try open("options")
-        let retries = retryStepper()
-        try require("Retry stepper is present") { retries.exists }
-        let initial = try retryValue()
-        XCTAssertLessThan(initial, 20, "Fresh retry setting must allow an increment")
-        try tapRetryButton(increment: true)
-        try require("Increment updates the retry setting") { self.retryValueIfPresent() == initial + 1 }
-        capture("options-incremented")
-        try close("options")
+        // Read a real firmware row from the first page; do not assume page capacity.
+        try openSelection()
+        try firstPage("selection")
+        let firstChoice = try visibleChoices().first.unwrap("Bundled firmware choice")
+        let firstID = firstChoice.identifier
+        try assertButton(firstChoice, "First firmware choice")
+        try tap(firstChoice, "Select first firmware")
+        try expectWorkspace("preflight")
+        try expectSelectedMode("preflight")
+        let firstTitle = try selectedTitle()
+        try assertAgreement(false)
+        try checkpoint("first-selected-preflight")
+        try setAgreement(true)
+        try checkpoint("first-risk-checked")
 
-        try open("options", suffix: "retained-increment")
-        XCTAssertEqual(try retryValue(), initial + 1, "Closing and reopening must preserve the changed value")
-        try tapRetryButton(increment: false)
-        try require("Decrement updates the retry setting") { self.retryValueIfPresent() == initial }
-        capture("options-decremented")
-        try close("options")
+        // Find a different bundled item using next buttons, even at one row per page.
+        try openSelection()
+        let secondChoice = try differentChoice(excluding: firstID)
+        let secondID = secondChoice.identifier
+        XCTAssertNotEqual(secondID, firstID)
+        try tap(secondChoice, "Select another firmware")
+        try expectWorkspace("preflight")
+        try expectSelectedMode("preflight")
+        try require("Another firmware changes the displayed selected title") {
+            let title = self.element("firmware.trigger.selection")
+            return title.exists && title.label.contains("当前固件") && title.label != firstTitle
+        }
+        let secondTitle = try selectedTitle()
+        try assertAgreement(false)
+        try checkpoint("second-selected-preflight")
 
-        try open("options", suffix: "retained-decrement")
-        XCTAssertEqual(try retryValue(), initial, "Reopening must preserve the decremented value")
-        try close("options")
+        // Selected firmware and agreement survive modes and page replacement.
+        try setAgreement(true)
+        for key in ["preflight", "notes", "options"] {
+            try chooseMode(key)
+            try assertSelection(title: secondTitle, agreed: true)
+            try exercisePager(key, mustHaveNext: key == "notes" || key == "preflight")
+            try assertSelection(title: secondTitle, agreed: true)
+            try checkpoint("selected-\(key)")
+        }
+        try exerciseSteppers(selectedTitle: secondTitle)
 
-        // A final real tap proves the lower entry did not strand the earlier controls.
-        try open("preflight", suffix: "after-options")
-        try close("preflight")
+        // The fourth region is the inline selector, not a sheet over the workspace.
+        try openSelection()
+        try exercisePager("selection", mustHaveNext: true)
+        try assertSelection(title: secondTitle, agreed: true)
+        try chooseMode("notes")
+        try assertSelection(title: secondTitle, agreed: true)
+        try chooseMode("preflight")
+        try setAgreement(false)
+        try checkpoint("risk-unchecked")
+        try setAgreement(true)
+        try checkpoint("risk-rechecked-offline")
+        XCTAssertFalse(element("firmware.start").isEnabled,
+                       "No BLE connection: start stays disabled even with a firmware and agreement")
         capture("completed")
     }
 
-    private func dismissBluetoothPermission(_ alert: XCUIElement) -> Bool {
-        let message = ([alert.label] + alert.staticTexts.allElementsBoundByIndex.map { $0.label })
-            .joined(separator: " ").lowercased()
-        guard message.contains("bluetooth") || message.contains("蓝牙") else { return false }
-        for label in ["允许", "好", "Allow", "OK"] {
-            let button = alert.buttons[label]
-            if button.exists && button.isHittable {
-                button.tap()
-                return true
-            }
+    // MARK: Native controls and inline workspaces
+
+    private func element(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private var modePicker: XCUIElement {
+        app.segmentedControls.matching(identifier: "firmware.mode").firstMatch
+    }
+
+    private func segment(_ key: String) -> XCUIElement {
+        let label = modes.first { $0.key == key }!.label
+        // Scope to the UISegmentedControl: a content heading can share this label.
+        return modePicker.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    private func workspace(_ key: String) -> XCUIElement {
+        element("firmware.workspace.\(key)")
+    }
+
+    private func expectWorkspace(_ key: String) throws {
+        try require("Inline workspace \(key) exists exclusively") {
+            guard self.workspace(key).exists else { return false }
+            return ["selection", "preflight", "notes", "options"]
+                .filter { $0 != key }.allSatisfy { !self.workspace($0).exists }
         }
-        return false
+        XCTAssertEqual(app.sheets.count, 0, "Firmware regions replace content in place")
+        XCTAssertEqual(app.popovers.count, 0, "Firmware selection is an inline workspace")
+        try assertInApplication(workspace(key), "Workspace \(key)")
     }
 
-    private func trigger(_ key: String) -> XCUIElement {
-        app.buttons["firmware.trigger.\(key)"]
-    }
-
-    private func popup(_ key: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: "firmware.popup.\(key)").firstMatch
-    }
-
-    private func open(_ key: String, suffix: String = "open") throws {
-        let entry = trigger(key)
-        try reveal(entry, in: app.scrollViews.firstMatch)
-        entry.tap()
-        let panel = popup(key)
-        let closeButton = app.buttons["firmware.popup.close.\(key)"]
-        try require("\(key) panel and close control are visible") {
-            panel.exists && closeButton.exists && closeButton.isHittable
+    private func expectSelectedMode(_ key: String) throws {
+        try require("Native Picker selects \(key)") {
+            let button = self.segment(key)
+            return button.exists && (button.isSelected || (button.value as? String) == "1")
         }
-        try require("\(key) trigger remains above its panel") {
-            let visibleEntry = self.trigger(key)
-            return self.app.buttons.matching(identifier: "firmware.trigger.\(key)").count == 1
-                && visibleEntry.exists && visibleEntry.isHittable
-                && visibleEntry.frame.height > 0 && panel.frame.height >= 76
-                && visibleEntry.frame.maxY <= panel.frame.minY + 2
+        for mode in modes where mode.key != key {
+            let button = segment(mode.key)
+            XCTAssertFalse(button.isSelected || (button.value as? String) == "1",
+                           "Only one native segment may be selected")
         }
-        let window = app.windows.firstMatch.frame
-        let bounds = panel.frame
-        XCTAssertGreaterThanOrEqual(bounds.minX, window.minX - 1)
-        XCTAssertLessThanOrEqual(bounds.maxX, window.maxX + 1)
-        XCTAssertGreaterThanOrEqual(bounds.minY, window.minY - 1)
-        XCTAssertLessThanOrEqual(bounds.maxY, window.maxY + 1, "Panel must stay on screen at \(variant)")
-        for other in ["selection", "preflight", "notes", "options"] where other != key {
-            XCTAssertFalse(popup(other).exists, "Only one firmware panel may be open")
+    }
+
+    private func chooseMode(_ key: String) throws {
+        try tap(segment(key), "Mode \(key)")
+        try expectWorkspace(key)
+        try expectSelectedMode(key)
+        try checkpoint("mode-\(key)")
+    }
+
+    private func openSelection() throws {
+        try tap(element("firmware.trigger.selection"), "Select firmware")
+        try expectWorkspace("selection")
+        XCTAssertTrue(modePicker.exists && modePicker.isHittable,
+                      "Picker remains visible while selecting firmware")
+        for mode in modes { try assertButton(segment(mode.key), "Mode \(mode.label) in selection") }
+        try assertButton(element("firmware.import"), "Import firmware")
+        try assertButton(element("firmware.selection.done"), "Done selecting firmware")
+        try checkpoint("selection")
+    }
+
+    // MARK: Button pagination (never scrolling)
+
+    private func pagerText(_ key: String) -> String {
+        let pager = element("firmware.pager.\(key)")
+        return [pager.label, pager.value as? String ?? ""].joined(separator: "|")
+    }
+
+    private func pageContentSignature(_ key: String) -> String {
+        if key == "notes" || key == "preflight" {
+            return element("firmware.reading.\(key)").label
         }
-        capture("\(key)-\(suffix)")
+        let prefix = key == "selection" ? "firmware.choice." : "firmware.stepper."
+        let items = workspace(key).descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", prefix)
+        ).allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+        let content = items.map { "\($0.identifier):\($0.label)" }.sorted()
+        let unlock = workspace(key).buttons["firmware.unlock"]
+        return (content + (unlock.exists && unlock.isHittable ? [unlock.label] : [])).joined(separator: "|")
     }
 
-    private func close(_ key: String) throws {
-        let closeButton = app.buttons["firmware.popup.close.\(key)"]
-        try require("\(key) close button is tappable") { closeButton.exists && closeButton.isHittable }
-        closeButton.tap()
-        try require("\(key) panel disappears after closing") { !self.popup(key).exists }
-        XCTAssertFalse(app.buttons["firmware.popup.close.\(key)"].exists)
+    private func pageButton(_ direction: String, _ key: String) -> XCUIElement {
+        app.buttons["firmware.page.\(direction).\(key)"]
     }
 
-    private func retryStepper() -> XCUIElement {
-        popup("options").steppers.matching(NSPredicate(format: "label CONTAINS %@", "每包重试")).firstMatch
+    private func firstPage(_ key: String) throws {
+        for _ in 0..<40 {
+            let previous = pageButton("previous", key)
+            try require("Previous-page control exists for \(key)") { previous.exists }
+            if !previous.isEnabled { return }
+            try turnPage("previous", key)
+        }
+        XCTFail("\(key) did not reach its first page within 40 explicit taps")
+        throw FirmwareUIError.failed("Unbounded \(key) pager")
     }
 
-    private func retryValueIfPresent() -> Int? {
-        guard retryStepper().exists, let value = retryStepper().value as? String else { return nil }
-        return Int(value.filter { $0.isNumber })
+    private func turnPage(_ direction: String, _ key: String) throws {
+        let before = pagerText(key)
+        let selected = element("firmware.trigger.selection")
+        let beforeTitle = selected.exists ? selected.label : nil
+        let beforeContent = pageContentSignature(key)
+        let beforeAgreement = element("firmware.agreement").value as? String
+        let selectedMode = modes.first { segment($0.key).isSelected || (segment($0.key).value as? String) == "1" }?.key
+        try tap(pageButton(direction, key), "\(key) \(direction) page")
+        try require("\(key) pager changes after the \(direction) button") { self.pagerText(key) != before }
+        try expectWorkspace(key)
+        if let mode = selectedMode { try expectSelectedMode(mode) }
+        try require("\(key) page button replaces real workspace content") {
+            self.pageContentSignature(key) != beforeContent
+        }
+        if let title = beforeTitle { XCTAssertEqual(element("firmware.trigger.selection").label, title) }
+        XCTAssertEqual(element("firmware.agreement").value as? String, beforeAgreement,
+                       "Pagination retains agreement")
+        try checkpoint("\(key)-\(direction)-page")
     }
 
-    private func retryValue() throws -> Int {
-        guard let value = retryValueIfPresent() else {
-            XCTFail("Retry stepper must expose its numeric accessibilityValue")
-            throw FirmwareUIError.failed("Missing retry value")
+    private func exercisePager(_ key: String, mustHaveNext: Bool) throws {
+        try firstPage(key)
+        let previous = pageButton("previous", key)
+        let next = pageButton("next", key)
+        let pager = element("firmware.pager.\(key)")
+        try require("\(key) exposes its pager and both page controls") {
+            previous.exists && next.exists && pager.exists
+        }
+        XCTAssertFalse(previous.isEnabled, "First page disables previous")
+        try assertButton(previous, "\(key) previous", enabled: false)
+        try assertButton(next, "\(key) next", enabled: next.isEnabled)
+        try assertInApplication(pager, "\(key) page indicator")
+        if mustHaveNext { XCTAssertTrue(next.isEnabled, "\(key) has real paginated content") }
+        if next.isEnabled {
+            let first = pagerText(key)
+            try turnPage("next", key)
+            XCTAssertTrue(previous.isEnabled)
+            try turnPage("previous", key)
+            XCTAssertEqual(pagerText(key), first, "Previous restores the original page")
+        }
+    }
+
+    private func visibleChoices() throws -> [XCUIElement] {
+        let query = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "firmware.choice."))
+        try require("At least one firmware row is visible without scrolling") {
+            query.allElementsBoundByIndex.contains { $0.exists && $0.isHittable }
+        }
+        let choices = query.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+        for choice in choices { try assertButton(choice, "Firmware choice \(choice.identifier)") }
+        return choices
+    }
+
+    private func differentChoice(excluding id: String) throws -> XCUIElement {
+        try firstPage("selection")
+        for _ in 0..<40 {
+            if let choice = try visibleChoices().first(where: { $0.identifier != id }) { return choice }
+            let next = pageButton("next", "selection")
+            guard next.exists && next.isEnabled else { break }
+            try turnPage("next", "selection")
+        }
+        XCTFail("Bundled selector must expose at least two distinct firmware choices via pagination")
+        throw FirmwareUIError.failed("Second firmware missing")
+    }
+
+    // MARK: State, agreement, native Stepper
+
+    private func selectedTitle() throws -> String {
+        // A native Button combines its label children for VoiceOver. Its accessible
+        // label is the user-facing source of truth, not a duplicate hidden Text node.
+        let trigger = element("firmware.trigger.selection")
+        try require("Selection control exposes the current firmware name") {
+            trigger.exists && trigger.isHittable && trigger.label.contains("当前固件")
+        }
+        let title = element("firmware.selected.title")
+        if title.exists && !title.label.isEmpty {
+            XCTAssertTrue(trigger.label.contains(title.label), "Title and selection button agree")
+        }
+        return trigger.label
+    }
+
+    private func assertSelection(title: String, agreed: Bool) throws {
+        XCTAssertEqual(try selectedTitle(), title, "Mode/page changes retain the selected firmware")
+        try assertAgreement(agreed)
+    }
+
+    private func assertAgreement(_ selected: Bool) throws {
+        let agreement = element("firmware.agreement")
+        try require("Agreement accessibilityValue reflects \(selected)") {
+            (agreement.value as? String) == (selected ? "已勾选" : "未勾选")
+        }
+    }
+
+    private func setAgreement(_ selected: Bool) throws {
+        let agreement = element("firmware.agreement")
+        if (agreement.value as? String) != (selected ? "已勾选" : "未勾选") {
+            try tap(agreement, "Risk agreement")
+        }
+        try assertAgreement(selected)
+        try checkpoint(selected ? "agreement-on" : "agreement-off")
+    }
+
+    private func findOption(_ id: String) throws -> XCUIElement {
+        try expectWorkspace("options")
+        try firstPage("options")
+        for _ in 0..<12 {
+            let option = element(id)
+            if option.exists && option.isHittable { return option }
+            let next = pageButton("next", "options")
+            guard next.exists && next.isEnabled else { break }
+            try turnPage("next", "options")
+        }
+        XCTFail("Parameter \(id) must be reachable using page buttons")
+        throw FirmwareUIError.failed("Missing \(id)")
+    }
+
+    private func stepperValue(_ stepper: XCUIElement) throws -> Int {
+        guard let raw = stepper.value as? String,
+              let number = raw.split(whereSeparator: { !$0.isNumber }).first,
+              let value = Int(number) else {
+            XCTFail("Native Stepper \(stepper.identifier) must expose its current engine value")
+            throw FirmwareUIError.failed("Missing numeric Stepper accessibilityValue")
         }
         return value
     }
 
-    private func tapRetryButton(increment: Bool) throws {
-        // UIKit Stepper's child labels are localized. Use the two real buttons in
-        // physical LTR order rather than depending on English Increment/Decrement.
-        let controls = retryStepper().buttons.allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }
-        XCTAssertEqual(controls.count, 2, "Native retry Stepper must expose both adjustment buttons")
-        guard controls.count == 2 else { throw FirmwareUIError.failed("Missing stepper buttons") }
-        let button = controls[increment ? 1 : 0]
-        try reveal(button, in: popup("options").scrollViews.firstMatch)
-        button.tap()
+    private func adjustStepper(_ stepper: XCUIElement, increment: Bool) throws {
+        XCTAssertEqual(stepper.elementType, .stepper, "Use a native Stepper")
+        let buttons = stepper.buttons.allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }
+        XCTAssertEqual(buttons.count, 2, "Native Stepper has decrement and increment children")
+        guard buttons.count == 2 else { throw FirmwareUIError.failed("Missing native Stepper buttons") }
+        // The test launches zh-Hans (LTR); avoid English-only Increment/Decrement labels.
+        try tap(buttons[increment ? 1 : 0], "Stepper \(increment ? "increment" : "decrement")")
     }
 
-    private func reveal(_ element: XCUIElement, in scrollView: XCUIElement) throws {
-        if element.exists && element.isHittable { return }
-        try require("Scrollable firmware content is available") { scrollView.exists && scrollView.isHittable }
-        for _ in 0..<8 {
-            scrollView.swipeUp(velocity: .slow)
-            if element.exists && element.isHittable { return }
+    private func exerciseSteppers(selectedTitle: String) throws {
+        for key in ["retries", "gap"] {
+            try chooseMode("options")
+            let id = "firmware.stepper.\(key)"
+            let stepper = try findOption(id)
+            XCTAssertEqual(stepper.elementType, .stepper)
+            try assertInApplication(stepper, "\(key) Stepper")
+            let initial = try stepperValue(stepper)
+            XCTAssertLessThan(initial, key == "retries" ? 20 : 500, "Fresh value allows a real increment")
+            try adjustStepper(stepper, increment: true)
+            try require("Increment changes \(key) engine value by one") {
+                (try? self.stepperValue(self.element(id))) == initial + 1
+            }
+            try checkpoint("\(key)-increment")
+            try chooseMode("notes")
+            try openSelection()
+            try chooseMode("preflight")
+            try assertSelection(title: selectedTitle, agreed: true)
+            try chooseMode("options")
+            let reopened = try findOption(id)
+            XCTAssertEqual(try stepperValue(reopened), initial + 1,
+                           "\(key) survives mode and selection workspace changes")
+            try adjustStepper(reopened, increment: false)
+            try require("Decrement restores \(key)") { (try? self.stepperValue(self.element(id))) == initial }
+            try chooseMode("preflight")
+            try chooseMode("options")
+            XCTAssertEqual(try stepperValue(try findOption(id)), initial, "Restored \(key) persists")
+            try checkpoint("\(key)-restored")
         }
-        for _ in 0..<8 {
-            scrollView.swipeDown(velocity: .slow)
-            if element.exists && element.isHittable { return }
+        let unlock = try findOption("firmware.unlock")
+        try assertButton(unlock, "Unlock write channel")
+        // Do not send an unlock command; accessibility and placement are the UI contract.
+    }
+
+    // MARK: Geometry, reachability and evidence
+
+    private func fixedElements() -> [(String, XCUIElement)] {
+        [("header", app.staticTexts["小特盒子 2.0"]),
+         ("selection-trigger", element("firmware.trigger.selection")),
+         ("mode-picker", modePicker),
+         ("workspace", app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "firmware.workspace.")).firstMatch),
+         ("page-previous", app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "firmware.page.previous.")).firstMatch),
+         ("page-next", app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "firmware.page.next.")).firstMatch),
+         ("page-indicator", app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "firmware.pager.")).firstMatch),
+         ("agreement", element("firmware.agreement")),
+         ("start", element("firmware.start")),
+         ("warning", element("firmware.warning"))]
+        + ["连接", "固件", "开关", "日志"].map { ("dock-\($0)", app.buttons[$0]) }
+    }
+
+    private func measuredFixedFrames() -> [String: CGRect] {
+        Dictionary(uniqueKeysWithValues: fixedElements().compactMap { name, item in
+            guard item.exists else { return nil }
+            let frame = item.frame
+            guard !frame.isEmpty, !frame.isNull else { return nil }
+            return (name, frame)
+        })
+    }
+
+    private func waitForStableLayout() throws {
+        var previous: [String: CGRect] = [:]
+        var stableSince: Date?
+        try require("All fixed frames remain stable for at least 0.4 seconds", timeout: 8) {
+            let frames = self.measuredFixedFrames()
+            guard frames.count == self.fixedElements().count else {
+                stableSince = nil
+                return false
+            }
+            let unchanged = frames.allSatisfy { key, frame in
+                guard let old = previous[key] else { return false }
+                return abs(frame.minY - old.minY) < 0.2 && abs(frame.maxY - old.maxY) < 0.2
+                    && abs(frame.minX - old.minX) < 0.2 && abs(frame.maxX - old.maxX) < 0.2
+            }
+            previous = frames
+            if !unchanged { stableSince = nil; return false }
+            if stableSince == nil { stableSince = Date() }
+            return Date().timeIntervalSince(stableSince!) >= 0.4
         }
-        XCTFail("Control remains unreachable through real scrolling: \(element)")
-        throw FirmwareUIError.failed("Unreachable firmware control")
+    }
+
+    private func checkpoint(_ name: String) throws {
+        try waitForStableLayout()
+        XCTAssertEqual(app.scrollViews.count, 0, "Firmware page contains no ScrollView (system document picker is not open)")
+        XCTAssertEqual(app.tables.count, 0, "Firmware page contains no List/table")
+        XCTAssertEqual(app.collectionViews.count, 0, "Firmware page contains no scrolling collection/List")
+        let frames = measuredFixedFrames()
+        for (key, item) in fixedElements() {
+            try assertInApplication(item, "Fixed \(key)")
+            guard let original = fixedFrames[key], let current = frames[key] else {
+                XCTFail("Missing fixed frame: \(key)")
+                throw FirmwareUIError.failed("Missing \(key) geometry")
+            }
+            XCTAssertEqual(current.minY, original.minY, accuracy: 1, "\(name): \(key) minY moved")
+            XCTAssertEqual(current.maxY, original.maxY, accuracy: 1, "\(name): \(key) maxY moved")
+            if key != "page-indicator" { // Page-count digit width can legitimately change.
+                XCTAssertEqual(current.minX, original.minX, accuracy: 1, "\(name): \(key) minX moved")
+                XCTAssertEqual(current.maxX, original.maxX, accuracy: 1, "\(name): \(key) maxX moved")
+            }
+        }
+        try assertButton(element("firmware.trigger.selection"), "Fixed selection trigger")
+        try assertButton(element("firmware.agreement"), "Fixed risk agreement")
+        try assertButton(element("firmware.start"), "Fixed start", enabled: false)
+        XCTAssertFalse(element("firmware.start").isEnabled, "Start is disabled while offline")
+        for label in ["连接", "固件", "开关", "日志"] { try assertButton(app.buttons[label], "Dock \(label)") }
+        try assertWarning()
+        for key in ["notes", "preflight"] where element("firmware.reading.\(key)").exists {
+            let reading = element("firmware.reading.\(key)")
+            XCTAssertFalse(reading.label.isEmpty, "Reading page contains actual content")
+            XCTAssertTrue(reading.isHittable, "Reading page is visible without a gesture")
+            try assertInApplication(reading, "\(key) reading page")
+            let container = workspace(key).frame
+            XCTAssertGreaterThanOrEqual(reading.frame.minY, container.minY - 1)
+            XCTAssertLessThanOrEqual(reading.frame.maxY, pageButton("previous", key).frame.minY + 1,
+                                     "Paginated text must fit above its page controls")
+        }
+        recordFrames(frames, name: name)
+        capture(name)
+    }
+
+    private func assertWarning() throws {
+        let warning = element("firmware.warning")
+        try require("Complete persistent warning is exposed") {
+            warning.exists && warning.isHittable && warning.label.contains(self.completeWarning)
+        }
+        XCTAssertFalse(warning.label.contains("…"), "Do not truncate the persistent warning")
+        try assertInApplication(warning, "Complete warning")
+        let dockTop = ["连接", "固件", "开关", "日志"].map { app.buttons[$0].frame.minY }.min()!
+        XCTAssertLessThanOrEqual(warning.frame.maxY, dockTop + 1, "Warning must be entirely above the global dock")
+        for id in ["firmware.agreement", "firmware.start"] {
+            let overlap = warning.frame.intersection(element(id).frame)
+            XCTAssertTrue(overlap.isNull || overlap.width <= 1 || overlap.height <= 1,
+                          "Warning must not overlap \(id)")
+        }
+    }
+
+    private func assertButton(_ item: XCUIElement, _ name: String, enabled: Bool = true) throws {
+        try require("\(name) is visible and hittable") { item.exists && item.isHittable }
+        XCTAssertEqual(item.isEnabled, enabled, "\(name) enabled state")
+        XCTAssertGreaterThanOrEqual(item.frame.width, 44 - 0.5, "\(name) needs a 44pt touch target")
+        XCTAssertGreaterThanOrEqual(item.frame.height, 44 - 0.5, "\(name) needs a 44pt touch target")
+        try assertInApplication(item, name)
+    }
+
+    private func assertInApplication(_ item: XCUIElement, _ name: String) throws {
+        try require("\(name) has a nonempty visible frame") { item.exists && !item.frame.isEmpty }
+        let frame = item.frame
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(frame.minX, window.minX - 1, "\(name) left clipped")
+        XCTAssertGreaterThanOrEqual(frame.minY, window.minY - 1, "\(name) top clipped")
+        XCTAssertLessThanOrEqual(frame.maxX, window.maxX + 1, "\(name) right clipped")
+        XCTAssertLessThanOrEqual(frame.maxY, window.maxY + 1, "\(name) bottom clipped")
+    }
+
+    private func tap(_ item: XCUIElement, _ name: String) throws {
+        try require("\(name) is directly reachable without scrolling") {
+            item.exists && item.isHittable && item.isEnabled
+        }
+        item.tap()
     }
 
     private func require(_ message: String, timeout: TimeInterval = 10,
                          condition: @escaping () -> Bool) throws {
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in condition() }, object: app
-        )
+        if condition() { return }
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: app)
         let result = XCTWaiter.wait(for: [expectation], timeout: timeout)
         guard result == .completed else {
             capture("assertion-failed")
@@ -242,14 +582,40 @@ final class FirmwarePopupUITests: XCTestCase {
         }
     }
 
-    private func capture(_ name: String) {
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "firmware-\(variant)-\(name)"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+    private func recordFrames(_ frames: [String: CGRect], name: String) {
+        let lines = frames.keys.sorted().map { key -> String in
+            let f = frames[key]!
+            return "\(key): minX=\(f.minX), minY=\(f.minY), maxX=\(f.maxX), maxY=\(f.maxY)"
+        }
+        let attachment = XCTAttachment(string: lines.joined(separator: "\n"))
+        attachment.name = "firmware-\(variant)-\(name)-frames"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
-    private enum FirmwareUIError: Error {
-        case failed(String)
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "firmware-\(variant)-\(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func dismissBluetoothPermission(_ alert: XCUIElement) -> Bool {
+        let message = ([alert.label] + alert.staticTexts.allElementsBoundByIndex.map { $0.label })
+            .joined(separator: " ").lowercased()
+        guard message.contains("bluetooth") || message.contains("蓝牙") else { return false }
+        for label in ["允许", "好", "Allow", "OK"] {
+            let button = alert.buttons[label]
+            if button.exists && button.isHittable { button.tap(); return true }
+        }
+        return false
+    }
+
+    private enum FirmwareUIError: Error { case failed(String) }
+}
+
+private extension Optional {
+    func unwrap(_ message: String, file: StaticString = #filePath, line: UInt = #line) throws -> Wrapped {
+        try XCTUnwrap(self, message, file: file, line: line)
     }
 }
