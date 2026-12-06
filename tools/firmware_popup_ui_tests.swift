@@ -37,11 +37,11 @@ final class FirmwarePopupUITests: XCTestCase {
         app = nil
     }
 
-    func testThreeFirmwarePopupsWithMergedNotesAtDefaultTextSize() throws {
+    func testFixedFirmwarePageWithMergedNotesAtDefaultTextSize() throws {
         try runFirmwareFlow(category: "UICTContentSizeCategoryL", name: "default")
     }
 
-    func testThreeFirmwarePopupsWithMergedNotesAtLargeTextSize() throws {
+    func testFixedFirmwarePageWithMergedNotesAtLargeTextSize() throws {
         try runFirmwareFlow(category: "UICTContentSizeCategoryXXXL", name: "XXXL")
     }
 
@@ -61,6 +61,8 @@ final class FirmwarePopupUITests: XCTestCase {
         firmwareTab.tap()
         try require("Firmware selection trigger appears") { self.trigger("selection").exists }
         assertNoStandaloneNotes()
+        try assertFirmwarePageIsFixed()
+        capture("fixed-page")
 
         // Verify explicit dismissal as well as selecting a bundled firmware row.
         try open("selection")
@@ -193,6 +195,39 @@ final class FirmwarePopupUITests: XCTestCase {
         capture("preflight-with-notes\(screenshotSuffix)")
     }
 
+    /// 固件页整页固定：没有页面级滚动容器，所有控件同时可见且不越界。
+    private func assertFirmwarePageIsFixed() throws {
+        XCTAssertEqual(app.scrollViews.count, 0,
+                       "固件页不得存在页面级滚动容器（\(variant)）")
+        let window = app.windows.firstMatch.frame
+        let expected: [(String, XCUIElement)] = [
+            ("selection", trigger("selection")),
+            ("preflight", trigger("preflight")),
+            ("options", trigger("options")),
+            ("flash-agree", app.buttons["firmware.flash.agree"]),
+            ("flash-start", app.buttons["firmware.flash.start"]),
+            ("warning", app.staticTexts[flashWarning])
+        ]
+        for (label, element) in expected {
+            try require("\(label) is on screen without scrolling") {
+                element.exists && element.isHittable && element.frame.height > 0
+            }
+            let frame = element.frame
+            XCTAssertGreaterThanOrEqual(frame.minY, window.minY - 1, "\(label) must stay on screen")
+            XCTAssertLessThanOrEqual(frame.maxY, window.maxY + 1, "\(label) must stay on screen")
+        }
+        // 常显顺序：预检与参数入口在勾选之上，勾选在开始刷写之上。
+        let preflightY = trigger("preflight").frame.minY
+        let optionsY = trigger("options").frame.minY
+        let agreeY = app.buttons["firmware.flash.agree"].frame.minY
+        let startY = app.buttons["firmware.flash.start"].frame.minY
+        let warningY = app.staticTexts[flashWarning].frame.minY
+        XCTAssertLessThan(preflightY, optionsY)
+        XCTAssertLessThan(optionsY, agreeY)
+        XCTAssertLessThan(agreeY, startY)
+        XCTAssertLessThan(startY, warningY)
+    }
+
     private func assertNoStandaloneNotes() {
         XCTAssertFalse(trigger("notes").exists, "Notes must have no standalone trigger")
         XCTAssertFalse(popup("notes").exists, "Notes must have no standalone popup")
@@ -224,7 +259,10 @@ final class FirmwarePopupUITests: XCTestCase {
 
     private func open(_ key: String, suffix: String = "open") throws {
         let entry = trigger(key)
-        try reveal(entry, in: app.scrollViews.firstMatch)
+        // 整页固定：入口必须原地可点，任何页面级滚动都视为回归。
+        try require("Firmware \(key) trigger is tappable without page scrolling") {
+            entry.exists && entry.isHittable
+        }
         entry.tap()
         let panel = popup(key)
         let closeButton = app.buttons["firmware.popup.close.\(key)"]

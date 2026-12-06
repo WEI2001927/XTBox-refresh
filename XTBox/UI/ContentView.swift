@@ -408,7 +408,7 @@ struct ContentView: View {
         }
     }
 
-    /// 锚点穿过 ScrollView 汇总到固件卡，浮层不参与正文布局。
+    /// 锚点汇总到固件卡，浮层覆盖在正文上，不参与正文布局。
     private enum FirmwareAnchor: Hashable {
         case trigger(FirmwarePopup), viewport, reminder
     }
@@ -431,7 +431,6 @@ struct ContentView: View {
     @State private var followLog = true
     @State private var preflightCache: [String: FwPreflight] = [:]
     @State private var linkContentHeight: CGFloat = 0
-    @State private var firmwareContentHeight: CGFloat = 0
     @State private var firmwarePopupContentHeights: [FirmwarePopup: CGFloat] = [:]
 
     init(initialTab: DockTab = .link) {
@@ -983,9 +982,9 @@ struct ContentView: View {
         Card(title: "选择固件与刷写", badge: otaStatusText) {
             VStack(alignment: .leading, spacing: 10) {
                 fwSelectRow
-                fwScrollArea
+                fwFixedBody
 
-                // 独立保留提醒的完整高度，固件内容变化只影响上方滚动区。
+                // 提醒常驻卡底，位置不受弹窗或固件内容影响。
                 Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
                     .appFont(12)
                     .foregroundStyle(Theme.warn)
@@ -997,7 +996,7 @@ struct ContentView: View {
                     }
             }
         }
-        // 放在 Card 的裁剪与 ScrollView 之外；下边界停在常显提醒上方。
+        // 放在 Card 的裁剪之外；下边界停在常显提醒上方。
         .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
             GeometryReader { geometry in
                 if let popup = fwPopup,
@@ -1022,7 +1021,7 @@ struct ContentView: View {
                         .accessibilityIdentifier(fwPresentedPopup == popup
                             ? "firmware.trigger.\(popup)" : "firmware.dismiss.trigger.\(popup)")
                     }
-                    // 滚动定位完成前不把浮层画到入口或可视区之外。
+                    // 入口不可见或没空间时不画浮层，避免面板越过提醒。
                     if (popup == .selection || triggerBounds.minY >= viewportBounds.minY - 1),
                        availableHeight >= 76 {
                         fwPopupPanel(popup) {
@@ -1038,7 +1037,11 @@ struct ContentView: View {
                             if fwPresentedPopup == popup { fwPresentedPopup = nil }
                         }
                         .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2))
-                        .frame(maxHeight: min(AppLayout.firmwareListHeight, availableHeight), alignment: .top)
+                        // 列表与参数保持紧凑高度，预检用满到提醒上方的空间。
+                        .frame(maxHeight: popup == .preflight
+                               ? availableHeight
+                               : min(AppLayout.firmwareListHeight, availableHeight),
+                               alignment: .top)
                         .offset(x: AppLayout.cardInset, y: top)
                     }
                 }
@@ -1046,42 +1049,40 @@ struct ContentView: View {
         }
     }
 
-    /// 选择器和底部提醒留在滚动区外；卡级浮层紧接各自入口下沿。
-    /// 额外滚动余量只加在正文末尾，不改变任何下方条目的相对位置。
-    private var fwScrollArea: some View {
-        ScrollViewReader { scrollProxy in
-            GeometryReader { viewport in
-                ScrollView(.vertical, showsIndicators: false) {
-                    fwLowerBlock
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 4)
-                        .onContentHeightChange { height in
-                            if abs(firmwareContentHeight - height) > 0.5 { firmwareContentHeight = height }
-                        }
-                        .padding(.bottom, fwPopup != nil && fwPopup != .selection ? viewport.size.height : 0)
-                }
-                .frame(minHeight: 0, maxHeight: .infinity)
-                .id(engine.selectedFirmware?.id)
-                // 保留滚动内容里的入口锚点；anchorPreference 会覆盖同 key 的后代值。
-                .transformAnchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) { anchors, anchor in
-                    anchors[.viewport] = anchor
-                }
-                .allowsHitTesting(fwPresentedPopup == nil)
-                .accessibilityHidden(fwPresentedPopup != nil)
-                .onChange(of: fwPopup) { popup in
-                    guard let popup, popup != .selection else { return }
-                    // 等末尾余量参与布局后再定位，靠后的参数入口也能留出面板空间。
-                    DispatchQueue.main.async {
-                        guard fwPopup == popup else { return }
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                            scrollProxy.scrollTo(popup, anchor: .top)
-                        }
-                    }
-                }
+    /// 整页固定：入口与刷写控件常显，弹窗只覆盖在触发行下方，正文不滚动也不位移。
+    private var fwFixedBody: some View {
+        ViewThatFits(in: .vertical) {
+            fwFixedStack(compact: false)
+            fwFixedStack(compact: true)
+        }
+        // 弹窗打开时正文让位，只保留浮层与收起命中区。
+        .allowsHitTesting(fwPresentedPopup == nil)
+        .accessibilityHidden(fwPresentedPopup != nil)
+        .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
+            [.viewport: $0]
+        }
+    }
+
+    /// 紧凑变体只在常规排布放不下时启用，去掉与常显提醒重复的说明行。
+    private func fwFixedStack(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            fwPreflightSection
+            fwOptionsSection
+            if !compact {
+                Text("⚠️ 请注意固件是否正确，选错可能导致盒子变砖")
+                    .appFont(12)
+                    .foregroundStyle(Theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            fwFlashControls
+            if !compact {
+                Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
+                    .appFont(12)
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(minHeight: 0, maxHeight: firmwareContentHeight > 0 ? firmwareContentHeight : .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func toggleFwPopup(_ popup: FirmwarePopup) {
@@ -1228,24 +1229,6 @@ struct ContentView: View {
         }
     }
 
-    /// 预检内包含完整固件说明，详情弹窗不推动下方布局。
-    private var fwLowerBlock: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            fwPreflightSection
-
-            Button("选择固件文件（.bin）") {
-                fwPopup = nil
-                showPicker = true
-            }
-                .buttonStyle(SecondaryButtonStyle())
-                .disabled(otaBusy)
-
-            Divider().overlay(Theme.lineSoft)
-
-            fwFlashBlock
-        }
-    }
-
     /// 当前值始终显示，参数在局部弹窗中调整，关闭后保留设置。
     private var fwOptionsSection: some View {
         Button {
@@ -1292,28 +1275,25 @@ struct ContentView: View {
                 .appFont(12)
                 .foregroundStyle(Theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
+            Divider().overlay(Theme.lineSoft).padding(.vertical, 4)
+            Button("解除写通道锁定") {
+                Task { await engine.unlockWriteChannel() }
+            }
+            .buttonStyle(SecondaryButtonStyle())
+            .disabled(otaBusy || deviceOperationBusy)
+            .accessibilityIdentifier("firmware.unlock")
         }
     }
 
-    /// 刷写：参数弹窗入口 + 风险勾选 + 开始刷写，对齐镜像站「4 · 刷写」。
-    private var fwFlashBlock: some View {
+    /// 勾选与刷写按钮常显；进度和阻塞原因就地替换，不推动下方提醒。
+    private var fwFlashControls: some View {
         let sel = engine.selectedFirmware
         let pfOk = sel.map { preflight($0).ok } ?? false
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
-                .appFont(12)
-                .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
-                .fixedSize(horizontal: false, vertical: true)
-
-            fwOptionsSection
-
+        return VStack(alignment: .leading, spacing: 8) {
             if otaBusy {
                 ProgressView(value: engine.otaProgress)
                     .tint(Theme.accent)
                     .accessibilityLabel("固件刷写进度")
-                Text(otaStatusText)
-                    .appFont(13, weight: .medium, design: .monospaced)
-                    .foregroundStyle(Theme.accent2)
             }
 
             Button {
@@ -1335,6 +1315,7 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled(otaBusy)
             .accessibilityValue(flashAgree ? "已勾选" : "未勾选")
+            .accessibilityIdentifier("firmware.flash.agree")
 
             Button {
                 Task { await engine.flash() }
@@ -1344,24 +1325,16 @@ struct ContentView: View {
             .buttonStyle(PrimaryButtonStyle())
             .disabled(ble.state != .ready || sel == nil || !pfOk || !flashAgree
                       || otaBusy || deviceOperationBusy)
+            .accessibilityIdentifier("firmware.flash.start")
 
             if let why = fwBlockReason {
                 Text(why)
                     .appFont(12)
                     .foregroundStyle(Theme.dim)
+                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("firmware.flash.reason")
             }
-
-            Button("解除写通道锁定") {
-                Task { await engine.unlockWriteChannel() }
-            }
-            .buttonStyle(SecondaryButtonStyle())
-            .disabled(otaBusy || deviceOperationBusy)
-
-            Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
-                .appFont(12)
-                .foregroundStyle(Theme.dim)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -1518,6 +1491,13 @@ struct ContentView: View {
                 .foregroundStyle(Theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 6)
+            Button("从本机选 .bin 文件") {
+                fwPopup = nil
+                showPicker = true
+            }
+            .buttonStyle(SecondaryButtonStyle())
+            .disabled(otaBusy)
+            .accessibilityIdentifier("firmware.import")
         }
     }
 
