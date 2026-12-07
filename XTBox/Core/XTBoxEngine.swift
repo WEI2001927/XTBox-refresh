@@ -544,6 +544,7 @@ final class XTBoxEngine: ObservableObject {
         let pk = info.packetLength
         let total = info.totalNumber
         var lastPacketStatus: UInt8?
+        var loggedProgressStep = 0
         for seq in 1...total {
             let start = (seq - 1) * pk
             let chunk = Array(fw.data[start..<min(start + pk, fw.data.count)])
@@ -578,6 +579,12 @@ final class XTBoxEngine: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(gapMs) * 1_000_000)
             }
             otaProgress = Double(seq) / Double(total)
+            // 关键日志最多记录约十次进度；逐包原始收发仍保留在详细日志中。
+            let progressStep = seq * 10 / total
+            if progressStep > loggedProgressStep {
+                loggedProgressStep = progressStep
+                ble.log("固件发送进度：\(seq * 100 / total)%（已确认 \(seq)/\(total) 包）")
+            }
             if seq % 16 == 0 || seq == total {
                 otaMessage = "已发送 \(seq)/\(total) 包，每包都等盒子确认后才发下一包，整包约 1–3 分钟。别锁屏。"
             }

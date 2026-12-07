@@ -435,6 +435,22 @@ struct ContentView: View {
     @State private var localFirmware: [URL] = []
     @State private var diagnosticsOpen = false
     @State private var followLog = true
+    @Environment(\.dynamicTypeSize) private var logDynamicTypeSize
+    @State private var logMode: LogDisplayMode = .summary
+    @State private var showLogExportError = false
+    @State private var logExportErrorMessage = ""
+
+    private enum LogDisplayMode: String, CaseIterable, Identifiable {
+        case summary = "简洁", detailed = "详细"
+        var id: String { rawValue }
+    }
+
+    private struct DiagnosticScrollRevision: Equatable {
+        let count: Int
+        let dropped: Int
+        let lastLine: String?
+    }
+
     @State private var preflightCache: [String: FwPreflight] = [:]
     @State private var linkContentHeight: CGFloat = 0
     @State private var firmwarePopupContentHeights: [FirmwarePopup: CGFloat] = [:]
@@ -520,6 +536,11 @@ struct ContentView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(importErrorMessage)
+        }
+        .alert("日志导出失败", isPresented: $showLogExportError) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(logExportErrorMessage)
         }
     }
 
@@ -1659,43 +1680,32 @@ struct ContentView: View {
                     .frame(height: min(240, geometry.size.height * 0.35))
                 }
 
-                Card(title: "日志", badge: "最近 \(min(200, ble.logLines.count)) 条", fillsHeight: true) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ScrollViewReader { reader in
-                            ScrollView(.vertical, showsIndicators: true) {
-                                LazyVStack(alignment: .leading, spacing: 8) {
-                                    if ble.logLines.isEmpty {
-                                        Text("暂无记录\n\n连接盒子后，这里会逐条记录每一帧收发。")
-                                            .appFont(13, design: .monospaced)
-                                            .foregroundStyle(Theme.dim)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    } else {
-                                        ForEach(Array(ble.logLines.suffix(200).indices), id: \.self) { i in
-                                            Text(ble.logLines[i])
-                                                .appFont(12, design: .monospaced)
-                                                .foregroundStyle(Theme.textBody)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                        }
-                                    }
-                                    Color.clear.frame(height: 1).id("log-tail")
-                                }
-                                .textSelection(.enabled)
-                                .padding(.trailing, 4)
-                            }
-                            .simultaneousGesture(DragGesture().onChanged { _ in followLog = false })
-                            .onAppear { if followLog { reader.scrollTo("log-tail", anchor: .bottom) } }
-                            .onChange(of: ble.logLines.last) { _ in
-                                if followLog { reader.scrollTo("log-tail", anchor: .bottom) }
-                            }
-                            .onChange(of: followLog) { follow in
-                                if follow { reader.scrollTo("log-tail", anchor: .bottom) }
+                Card(title: "日志", badge: logCountText, fillsHeight: true) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("日志显示方式", selection: $logMode) {
+                            ForEach(LogDisplayMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
                             }
                         }
-                        .frame(minHeight: 0, maxHeight: .infinity)
+                        .pickerStyle(.segmented)
+                        .frame(minHeight: AppLayout.minimumHitSize)
+                        .accessibilityIdentifier("log.mode")
+                        .accessibilityHint("简洁显示关键事件，详细显示最近的原始数据")
+
+                        Text(logMode == .summary
+                             ? "后台数据已收起 \(ble.logStore.hiddenRoutineCount) 条 · 详细模式可查看"
+                             : "原始收发数据 · 仅显示最近 200 条")
+                            .appFont(12)
+                            .foregroundStyle(Theme.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        logTimeline
+                            .frame(minHeight: 0, maxHeight: .infinity)
+
                         HStack(spacing: 8) {
                             Button("导出诊断日志") { exportLog() }
                                 .buttonStyle(SecondaryButtonStyle())
+                                .accessibilityIdentifier("log.export")
                             Button { followLog.toggle() } label: {
                                 Image(systemName: followLog ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle")
                                     .appFont(20)
@@ -1704,14 +1714,160 @@ struct ContentView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("log.follow")
                             .accessibilityLabel("跟随最新日志")
-                            .accessibilityValue(followLog ? "开启" : "关闭")
+                            .accessibilityValue(followLog ? "开启" : "已暂停")
+                            .accessibilityHint("拖动日志会暂停跟随；点按可切换")
                         }
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+        }
+    }
+
+    private var logCountText: String {
+        logMode == .summary
+            ? "关键事件 \(ble.logStore.entries.count) 条"
+            : "最近 \(min(200, ble.logStore.diagnosticLines.count)) 条"
+    }
+
+    private var diagnosticScrollRevision: DiagnosticScrollRevision {
+        DiagnosticScrollRevision(count: ble.logStore.diagnosticLines.count,
+                                 dropped: ble.logStore.droppedDiagnosticLines,
+                                 lastLine: ble.logStore.diagnosticLines.last)
+    }
+
+    private var logTimeline: some View {
+        // 先复制最近的原始数据，再枚举局部数组；不把切片索引用于源数组。
+        let diagnosticLines = logMode == .detailed
+            ? Array(ble.logStore.diagnosticLines.suffix(200)) : []
+        return ScrollViewReader { reader in
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    logBufferNote
+                    if logMode == .summary {
+                        if ble.logStore.entries.isEmpty {
+                            Text("暂无关键事件。连接盒子后，这里会记录连接、操作结果和异常。")
+                                .appFont(14)
+                                .foregroundStyle(Theme.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            ForEach(ble.logStore.entries) { entry in
+                                logSummaryRow(entry)
+                            }
+                        }
+                    } else if diagnosticLines.isEmpty {
+                        Text("暂无原始数据。连接盒子后可在这里查看收发记录。")
+                            .appFont(14)
+                            .foregroundStyle(Theme.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ForEach(Array(diagnosticLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .appFont(14, design: .monospaced)
+                                .foregroundStyle(Theme.textBody)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("log-tail")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .padding(.trailing, 4)
+            }
+            .id(logMode)
+            .accessibilityIdentifier(logMode == .summary ? "log.summary.list" : "log.detail.list")
+            .simultaneousGesture(DragGesture().onChanged { _ in followLog = false })
+            .onAppear { scrollLogToTail(reader) }
+            .onChange(of: ble.logStore.summaryRevision) { _ in
+                if logMode == .summary { scrollLogToTail(reader) }
+            }
+            .onChange(of: diagnosticScrollRevision) { _ in
+                if logMode == .detailed { scrollLogToTail(reader) }
+            }
+            .onChange(of: logMode) { _ in scrollLogToTail(reader) }
+            .onChange(of: followLog) { _ in scrollLogToTail(reader) }
+        }
+    }
+
+    private var logBufferNote: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("导出附带中文摘要和最近 \(XTLogStore.diagnosticLimit) 条原始记录。")
+            if ble.logStore.droppedSummaryEntries > 0 || ble.logStore.droppedDiagnosticLines > 0 {
+                Text("更早记录已移出：关键事件 \(ble.logStore.droppedSummaryEntries) 条、原始记录 \(ble.logStore.droppedDiagnosticLines) 条。")
+            }
+        }
+        .appFont(12)
+        .foregroundStyle(Theme.dim)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.bottom, 4)
+    }
+
+    private func scrollLogToTail(_ reader: ScrollViewProxy) {
+        guard followLog else { return }
+        // 模式切换后等新内容完成布局，再寻找同一个尾部锚点。
+        DispatchQueue.main.async {
+            if followLog { reader.scrollTo("log-tail", anchor: .bottom) }
+        }
+    }
+
+    private func logSummaryRow(_ entry: XTLogEntry) -> some View {
+        let style = logLevelStyle(entry.level)
+        let important = entry.level == .warning || entry.level == .error
+        return VStack(alignment: .leading, spacing: 5) {
+            Group {
+                if logDynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        logTimestamp(entry)
+                        logLevelLabel(entry.level)
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        logTimestamp(entry)
+                        logLevelLabel(entry.level)
+                    }
+                }
+            }
+            Text(entry.message)
+                .appFont(14, weight: important ? .medium : .regular)
+                .foregroundStyle(Theme.textBody)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if entry.repetitions > 1 {
+                Text("已重复 \(entry.repetitions) 次")
+                    .appFont(12)
+                    .foregroundStyle(Theme.dim)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(style.background))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func logTimestamp(_ entry: XTLogEntry) -> some View {
+        Text(entry.timeText)
+            .appFont(12, design: .monospaced)
+            .foregroundStyle(Theme.dim)
+    }
+
+    private func logLevelLabel(_ level: XTLogLevel) -> some View {
+        let style = logLevelStyle(level)
+        return Label(level.rawValue, systemImage: style.symbol)
+            .appFont(12, weight: .semibold)
+            .foregroundStyle(style.color)
+    }
+
+    private func logLevelStyle(_ level: XTLogLevel) -> (symbol: String, color: Color, background: Color) {
+        switch level {
+        case .info: return ("info.circle", Theme.dim, .clear)
+        case .success: return ("checkmark.circle", Theme.ok, .clear)
+        case .warning: return ("exclamationmark.triangle.fill", Theme.warn, Theme.warnBg)
+        case .error: return ("xmark.octagon.fill", Theme.err, Theme.errBg)
         }
     }
 
@@ -1823,11 +1979,18 @@ struct ContentView: View {
         f.dateFormat = "yyyyMMdd-HHmmss"
         let name = "xtbox-log-\(f.string(from: Date())).txt"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-        let body = ble.logLines.joined(separator: "\n")
-        try? body.write(to: url, atomically: true, encoding: .utf8)
-        shareURL = url
-        showShare = true
-        ble.log("已导出诊断：\(name)")
+        do {
+            try ble.logStore.exportText.write(to: url, atomically: true, encoding: .utf8)
+            shareURL = url
+            showShare = true
+            ble.log("已导出诊断：\(name)")
+        } catch {
+            shareURL = nil
+            showShare = false
+            ble.log("日志导出失败：\(error.localizedDescription)")
+            logExportErrorMessage = "诊断日志未保存，请检查手机可用存储空间后重试。\n\(error.localizedDescription)"
+            showLogExportError = true
+        }
     }
 }
 

@@ -166,6 +166,47 @@ final class FirmwarePopupUITests: XCTestCase {
             }
         }
         capture("completed")
+        try verifyLogPage()
+    }
+
+    /// Uses real firmware-selection events already produced above; no fake BLE state or injected logs.
+    private func verifyLogPage() throws {
+        let logTab = app.buttons["日志"]
+        try require("Log dock button remains reachable") { logTab.exists && logTab.isHittable }
+        logTab.tap()
+        let mode = app.segmentedControls["log.mode"]
+        let summary = app.scrollViews["log.summary.list"]
+        let detail = app.scrollViews["log.detail.list"]
+        let export = app.buttons["log.export"]
+        let follow = app.buttons["log.follow"]
+        try require("Logs default to concise mode with export and follow visible") {
+            mode.exists && mode.buttons["简洁"].isSelected && summary.exists
+                && export.exists && export.isHittable && follow.exists && follow.isHittable
+        }
+        let crcDetails = NSPredicate(format: "label CONTAINS %@", " · CRC ")
+        XCTAssertEqual(summary.staticTexts.matching(crcDetails).count, 0,
+                       "Concise logs must hide firmware checksum metadata")
+        capture("log-summary")
+
+        mode.buttons["详细"].tap()
+        try require("Detailed mode displays actual original firmware checksum lines") {
+            detail.exists && mode.buttons["详细"].isSelected
+                && detail.staticTexts.matching(crcDetails).firstMatch.exists
+        }
+        try require("Detailed mode leaves export and dock available") {
+            export.isHittable && self.app.buttons["固件"].isHittable
+        }
+        capture("log-detailed")
+        follow.tap()
+        try require("Following logs can be paused without losing the selected mode") {
+            (follow.value as? String) == "已暂停" && mode.buttons["详细"].isSelected
+        }
+        mode.buttons["简洁"].tap()
+        try require("Returning to concise logs preserves the paused reading position") {
+            summary.exists && mode.buttons["简洁"].isSelected && (follow.value as? String) == "已暂停"
+        }
+        follow.tap()
+        try require("Following newest logs can be resumed") { (follow.value as? String) == "开启" }
     }
 
     private func verifyMergedNotes(firmwareID: String, prefix: String, suffix: String,
