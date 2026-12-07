@@ -178,6 +178,9 @@ final class FirmwarePopupUITests: XCTestCase {
         let allOff = app.buttons["switch-all-off"]
         try require("Switch page shows its real bulk control") { allOff.exists }
         XCTAssertFalse(allOff.isEnabled, "Offline bulk action must remain disabled")
+        for id in ["switch-v3-entry", "switch-v3-reset", "switch-state-refresh"] {
+            XCTAssertFalse(app.buttons[id].exists, "Offline layout must not expose connected-only V3 controls")
+        }
         // Compare AX geometry in actual screenshot pixels. The UI keeps its explicit 52x44pt
         // frame; the captured @3x failure differed by one pixel plus floating-point noise.
         let raster = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)

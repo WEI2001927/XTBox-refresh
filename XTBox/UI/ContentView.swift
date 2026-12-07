@@ -439,6 +439,7 @@ struct ContentView: View {
     @State private var logMode: LogDisplayMode = .summary
     @State private var showLogExportError = false
     @State private var logExportErrorMessage = ""
+    @State private var showV3FirmwareConfirmation = false
 
     private enum LogDisplayMode: String, CaseIterable, Identifiable {
         case summary = "简洁", detailed = "详细"
@@ -464,8 +465,8 @@ struct ContentView: View {
         SwitchItem(id: "AP_293",    label: "0x293 全程 AP", desc: "自动变道 / AP 注入"),
         SwitchItem(id: "TLSSC_3FD", label: "0x3FD 红绿灯启停", desc: "交通灯识别启停"),
         SwitchItem(id: "GOG",       label: "🚦 绿灯续行",
-                   desc: "红灯停稳后绿灯亮自动起步（须固件支持；还须开下面的闸门使能）",
-                   inverted: true, needs: "GOG_GATE", specialFw: true),
+                   desc: "红灯停稳后绿灯亮自动起步（须开下面的闸门使能）",
+                   inverted: true, needs: "GOG_GATE"),
         SwitchItem(id: "GOG_GATE",  label: "↳ 绿灯续行使能",
                    desc: "固件闸门位，绿灯催起步的前置条件；不开则绿灯永不催"),
         SwitchItem(id: "DND",       label: "0x3C2 免打扰", desc: "方向盘滚轮抑制"),
@@ -537,6 +538,21 @@ struct ContentView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(logExportErrorMessage)
+        }
+        .confirmationDialog("确认当前盒子的专属固件", isPresented: $showV3FirmwareConfirmation,
+                            titleVisibility: .visible) {
+            Button("已安装专属固件") {
+                guard !deviceOperationBusy, !otaBusy else { return }
+                _ = engine.confirmCurrentV3Firmware()
+            }
+            .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
+            .accessibilityIdentifier("switch-v3-confirm")
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("请仅在确定当前盒子实际已安装支持 EAP 注入和召唤解锁的专属固件时确认。这是你的确认，不依据待刷文件选择，也不是自动检测；只确认固件类型，不刷固件、不直接写开关。仅本次连接有效，断线后需重新确认。")
+        }
+        .onChange(of: ble.state) { state in
+            if state != .ready { showV3FirmwareConfirmation = false }
         }
     }
 
@@ -753,6 +769,11 @@ struct ContentView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.bottom, 10)
 
+                        if ble.state == .ready {
+                            v3FirmwareControls
+                                .padding(.bottom, 10)
+                        }
+
                         ForEach(visibleSwitches) { sw in
                             switchRow(sw)
                             if sw.id != visibleSwitches.last?.id {
@@ -808,13 +829,50 @@ struct ContentView: View {
         }
     }
 
+    private var v3FirmwareControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if engine.v3FirmwareConfirmed {
+                Text("专属固件：本次连接由你确认")
+                    .appFont(12, weight: .medium)
+                    .foregroundStyle(Theme.textBody)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if engine.v3FirmwareConfirmed {
+                    Button("清除确认") {
+                        _ = engine.clearCurrentV3FirmwareConfirmation()
+                    }
+                    .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
+                    .accessibilityIdentifier("switch-v3-reset")
+                } else {
+                    Button("专属固件入口") {
+                        showV3FirmwareConfirmation = true
+                    }
+                    .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
+                    .accessibilityIdentifier("switch-v3-entry")
+                }
+                Button(engine.isReading ? "正在刷新…" : "刷新开关状态") {
+                    Task { await engine.readState() }
+                }
+                .disabled(ble.state != .ready || deviceOperationBusy || otaBusy)
+                .accessibilityIdentifier("switch-state-refresh")
+            }
+            .buttonStyle(SecondaryButtonStyle())
+            Text("由你确认当前实际已安装支持 EAP 注入和召唤解锁的专属固件，非待刷选择或自动检测；不刷固件、不直接写开关。仅本次连接有效，断线后需重新确认。")
+                .appFont(12)
+                .foregroundStyle(Theme.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func switchRow(_ sw: SwitchItem) -> some View {
         let connected = ble.state == .ready
         let value = engine.recognizedSwitchValue(sw.id)
         let known = value != nil
         let on = value == true
         let unknownText = !connected ? "状态未同步"
-            : (engine.isReading ? "正在读取" : (engine.status == nil ? "状态未同步" : "未识别"))
+            : (engine.isReading ? "正在读取" : (engine.status == nil ? "状态未同步"
+                : ((sw.id == "EAP" || sw.id == "SUMMON") ? "专属固件类型未确认" : "未识别")))
         let unmet = on && (sw.needs.map { engine.recognizedSwitchValue($0) == false } == true)
         let busy = engine.pendingSwitch == sw.id
         return HStack(alignment: .center, spacing: 12) {

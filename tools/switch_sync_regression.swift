@@ -21,6 +21,8 @@ final class XTBoxBLE: ObservableObject {
     @Published var state: XTConnState = .idle
     @Published var dangerBlockedCount = 0
     var firmwareVersion = ""
+    var reportedVersion = "MCU_V0.1.R4_test"
+    var failVersion = false
     var covertConfirmed = false
     var deviceFlags: UInt8 = 0x77
     var diagPatched = true
@@ -90,7 +92,8 @@ final class XTBoxBLE: ObservableObject {
             guard expect.contains(where: { $0.0 == 0x72 && $0.1 == 0x01 }) else {
                 throw XTBLEError.unexpected("OTA entrance must not wait for a version frame")
             }
-            return [0x01] + Array("MCU_V0.1.R4_test".utf8)
+            if failVersion { throw XTBLEError.timeout }
+            return [0x01] + Array(reportedVersion.utf8)
         }
         if info.cmd == 0x72, info.sub == 0x02 {
             guard expect.count == 2,
@@ -623,6 +626,150 @@ struct SwitchSyncRegression {
         print("WRITE_CHANNEL_RECOVERY_REGRESSION_OK cases=\(recoveryCases.count) assertions=\(recoveryAssertions) scenarios=\(recoveryCases.joined(separator: ","))")
     }
 
+    static func v3FirmwareRecognition() async throws {
+        let assertionStart = assertions
+        var cases: [String] = []
+        do {
+            let ble = XTBoxBLE()
+            let engine = XTBoxEngine(ble: ble)
+            try check(!engine.confirmCurrentV3Firmware() && !engine.v3FirmwareConfirmed,
+                      "offline user confirmation invented V3 capability")
+            try check(ble.requests.isEmpty && ble.writes.isEmpty, "offline confirmation touched BLE")
+            cases.append("offline")
+        }
+        for covert in [false, true] {
+            for initial: UInt8 in [0x00, 0x20, 0x40, 0x60, 0xD5, 0xFF] {
+                let (ble, engine) = try await connected {
+                    $0.deviceFlags = initial; $0.covertAvailable = covert
+                    $0.reportedVersion = "MCU_V1.1.49_261105"
+                }
+                let before = ble.requests.count
+                try check(engine.recognizedSwitchValue("EAP") == nil && engine.recognizedSwitchValue("SUMMON") == nil
+                          && !engine.v3FirmwareConfirmed,
+                          "shared ordinary firmware version automatically enabled V3")
+                try check(engine.confirmCurrentV3Firmware(), "valid connected V3 declaration rejected")
+                try check(ble.requests.count == before && ble.writes.isEmpty && ble.deviceFlags == initial,
+                          "V3 declaration sent a query, setting, or activation command")
+                try check(engine.v3FirmwareConfirmed && engine.recognizedSwitchMask == 0x77,
+                          "V3 declaration did not add exactly EAP 0x20 and SUMMON 0x40")
+                try check(engine.recognizedSwitchValue("EAP") == (initial & 0x20 != 0),
+                          "EAP declaration manufactured ON instead of using device readback")
+                try check(engine.recognizedSwitchValue("SUMMON") == (initial & 0x40 != 0),
+                          "V3 declaration manufactured SUMMON ON instead of device readback")
+                try check(engine.recognizedSwitchValue("GOG") == nil, "V3 declaration unlocked unknown GOG")
+                engine.selectedFirmware = XTBoxEngine.Firmware(id: "autopark_pending_file", label: "待刷文件",
+                                                               note: "", group: "Tests", url: nil, data: [])
+                try check(engine.v3FirmwareConfirmed, "pending file selection changed the installed-firmware declaration")
+                await engine.toggle("EAP")
+                await engine.toggle("EAP")
+                try check(ble.writes == [initial ^ 0x20, initial] && engine.flags == initial,
+                          "EAP toggle lost unrelated bits or failed readback on a supported channel")
+                await engine.toggle("SUMMON")
+                await engine.toggle("SUMMON")
+                try check(ble.writes == [initial ^ 0x20, initial, initial ^ 0x40, initial]
+                          && engine.flags == initial, "V3 switches were coupled or lost unrelated bits")
+                await engine.allOff()
+                let expected = initial & ~UInt8(0x67)
+                try check(ble.writes.last == expected && engine.flags == expected,
+                          "allOff did not clear recognized V3 bits or changed an unknown/mode bit")
+                try check((engine.flags & 0x98) == (initial & 0x98), "V3 allOff lost GOG, mode, or reserved bits")
+                try check(engine.clearCurrentV3FirmwareConfirmation() && !engine.v3FirmwareConfirmed,
+                          "user could not withdraw V3 declaration")
+                let after = ble.requests.count
+                await engine.toggle("EAP")
+                await engine.toggle("SUMMON")
+                try check(engine.recognizedSwitchMask == 0x17 && ble.requests.count == after,
+                          "withdrawn V3 declaration still permitted device work")
+                cases.append("channel_\(covert ? "covert" : "v5")_flags_\(initial)")
+            }
+        }
+        do {
+            let (ble, engine) = try await connected { $0.deviceFlags = 0 }
+            try check(engine.confirmCurrentV3Firmware(), "freshness fixture confirmation failed")
+            ble.deviceFlags = 0xD5
+            await engine.toggle("EAP")
+            try check(ble.writes == [0xF5] && engine.flags == 0xF5,
+                      "EAP write did not preserve fresh external flags")
+            await engine.setR79Flag(0x20, on: false)
+            try check(ble.writes.last == 0xD5, "confirmed direct EAP write failed")
+            ble.deviceFlags = 0xA5
+            await engine.toggle("SUMMON")
+            try check(ble.writes.last == 0xA5 && engine.flags == 0xA5,
+                      "SUMMON write did not preserve fresh external EAP and unrelated bits")
+            await engine.setR79Flag(0x40, on: true)
+            try check(ble.writes.last == 0xE5 && engine.flags == 0xE5, "confirmed direct SUMMON write failed")
+            await engine.setR79Flag(0x60, on: false)
+            try check(ble.writes.last == 0x85 && engine.flags == 0x85, "combined recognized V3 mask failed")
+            let before = ble.requests.count
+            await engine.setR79Flag(0x68, on: true)
+            try check(ble.requests.count == before, "mixed V3 and unknown GOG bits were accepted")
+            cases.append("fresh_flags_and_direct_write")
+        }
+        do {
+            let (ble, engine) = try await connected()
+            try check(engine.confirmCurrentV3Firmware(), "version fixture confirmation failed")
+            ble.reportedVersion = "MCU_DIFFERENT_BUILD"
+            await engine.toggle("EAP")
+            try check(!engine.v3FirmwareConfirmed && engine.recognizedSwitchValue("EAP") == nil
+                      && engine.recognizedSwitchValue("SUMMON") == nil && ble.writes.isEmpty, "firmware version change retained V3 permission during pre-write refresh")
+            cases.append("version_change")
+        }
+        do {
+            let (ble, engine) = try await connected()
+            try check(engine.confirmCurrentV3Firmware(), "read failure fixture confirmation failed")
+            ble.failVersion = true
+            let noVersion = await engine.readState()
+            try check(noVersion && engine.v3FirmwareConfirmed, "transient version timeout discarded same-connection V3 declaration")
+            ble.failReads = true
+            let failed = await engine.readState()
+            try check(!failed && engine.status == nil && engine.recognizedSwitchMask == 0,
+                      "V3 declaration converted failed state synchronization into a known value")
+            try check(!engine.confirmCurrentV3Firmware(), "missing device state accepted a new V3 declaration")
+            await engine.toggle("EAP")
+            await engine.toggle("SUMMON")
+            try check(ble.writes.isEmpty, "failed V3 state synchronization allowed a write")
+            ble.failReads = false
+            ble.state = .idle
+            try check(!engine.v3FirmwareConfirmed, "disconnect retained V3 declaration")
+            ble.state = .ready
+            try await settle { engine.status != nil && !engine.isReading }
+            try check(engine.recognizedSwitchValue("EAP") == nil && engine.recognizedSwitchValue("SUMMON") == nil
+                      && engine.recognizedSwitchMask == 0x17,
+                      "reconnect inherited old V3 declaration")
+            cases.append("read_failures_and_reconnect")
+        }
+        do {
+            let (ble, engine) = try await connected()
+            try check(engine.confirmCurrentV3Firmware(), "busy fixture confirmation failed")
+            ble.holdNextPageOne = true
+            let reading = Task { await engine.readState() }
+            try await settle { ble.heldReply != nil }
+            let before = ble.requests.count
+            try check(!engine.confirmCurrentV3Firmware() && !engine.clearCurrentV3FirmwareConfirmation(),
+                      "busy read allowed confirmation mutation")
+            try check(ble.requests.count == before, "busy confirmation initiated extra work")
+            try resumePage(ble)
+            let result = await reading.value
+            try check(result && engine.v3FirmwareConfirmed, "same-version refresh lost V3 declaration")
+            engine.selectedFirmware = minimumFirmware()
+            engine.flashRetries = 1
+            ble.failOTAInfo = true
+            await engine.flash()
+            try check(!engine.v3FirmwareConfirmed && engine.otaState == .recovering,
+                      "starting OTA retained V3 declaration")
+            cases.append("read_interlock_and_ota_reset")
+        }
+        do {
+            let (ble, engine) = try await connected { $0.failSettings = true }
+            let before = ble.requests.count
+            try check(!engine.confirmCurrentV3Firmware() && !engine.v3FirmwareConfirmed,
+                      "covert settings missing but confirmation enabled writes")
+            try check(ble.requests.count == before && ble.writes.isEmpty, "rejected declaration touched transport")
+            cases.append("missing_covert_settings")
+        }
+        print("V3_FIRMWARE_REGRESSION_OK cases=\(cases.count) assertions=\(assertions - assertionStart) scenarios=\(cases.joined(separator: ","))")
+    }
+
     static func main() async throws {
         let keys = ["AP_293","TLSSC_3FD","DND","GOG","GOG_GATE","EAP","SUMMON"]
         let masks: [UInt8] = [1,2,4,8,16,32,64]
@@ -821,6 +968,7 @@ struct SwitchSyncRegression {
         for _ in 0..<20 { await Task.yield() }
         try check(delayedEngine.status?.flags == 8 && delayedEngine.flags == 8,"late old-session reply overwrote new state")
         print("SWITCH_SYNC_REGRESSION_OK snapshots=\(snapshots) assertions=\(assertions) bit_patterns=256")
+        try await v3FirmwareRecognition()
         try await writeChannelRecovery()
     }
 }

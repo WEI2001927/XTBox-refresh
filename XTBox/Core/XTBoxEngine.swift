@@ -65,6 +65,13 @@ final class XTBoxEngine: ObservableObject {
     @Published private(set) var flags: UInt8 = 0
     @Published private(set) var intentFlags: UInt8 = 0
     @Published private(set) var status: XTSwitch.Status?
+    // 用户对当前连接中已安装支持 EAP/召唤的专属固件的声明；与待刷文件选择分离。
+    @Published private var confirmedV3FirmwareVersion: String?
+
+    var v3FirmwareConfirmed: Bool {
+        guard let version = confirmedV3FirmwareVersion, let ble, ble.state == .ready else { return false }
+        return version == ble.firmwareVersion
+    }
 
     @Published private(set) var pendingSwitch: String?
     @Published private(set) var allOffBusy = false
@@ -150,6 +157,7 @@ final class XTBoxEngine: ObservableObject {
         isR3b = false
         isVr4 = false
         status = nil
+        confirmedV3FirmwareVersion = nil
         flags = 0
         intentFlags = 0
         support = .unknown
@@ -188,7 +196,13 @@ final class XTBoxEngine: ObservableObject {
             guard readIsCurrent(id, on: ble) else { return false }
             let text = String(bytes: payload.filter { (0x20...0x7E).contains($0) }, encoding: .ascii)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !text.isEmpty { ble.updateFirmwareVersion(text) }
+            if !text.isEmpty {
+                if let confirmed = confirmedV3FirmwareVersion, confirmed != text {
+                    confirmedV3FirmwareVersion = nil
+                    ble.log("设备版本已变化，专属固件确认已清除")
+                }
+                ble.updateFirmwareVersion(text)
+            }
         }
         guard readIsCurrent(id, on: ble) else { return false }
         firmwareVersionCheck(ble.firmwareVersion)
@@ -337,11 +351,31 @@ final class XTBoxEngine: ObservableObject {
 
     // MARK: 逐项识别（界面与用户操作入口共用）
 
-    /// 完整 XT40 状态同步后，保守策略仅开放四个基础配置位；其余功能还需要设备能力证据。
-    /// 当前协议没有逐项能力表，不能把待刷固件、版本名称或位值 0 当作支持证明。
+    /// 完整 XT40 状态同步后开放四个基础位；EAP/召唤共用用户确认的专属固件入口。
+    /// 镜像站用待刷文件 ID 包含 _eap 筛选，但普通/EAP/泊车版会共用设备版本串，
+    /// 且 0x20 同时用于 EAP 与泊车。待刷文件、版本名或位值均不自动确认 V3 功能。
     var recognizedSwitchMask: UInt8 {
         guard ble?.state == .ready, status != nil, channel == .v5 || channel == .covert else { return 0 }
-        return XTO.flag293 | XTO.flag3FD | XTO.flagDND | XTO.flagHWY
+        let basic = XTO.flag293 | XTO.flag3FD | XTO.flagDND | XTO.flagHWY
+        let v3 = XTO.flagUSRegions | XTO.flagR79
+        return v3FirmwareConfirmed ? basic | v3 : basic
+    }
+
+    /// 只声明当前已安装支持 EAP/召唤的专属固件；不发设置、授权或刷写指令。
+    @discardableResult
+    func confirmCurrentV3Firmware() -> Bool {
+        guard canEditRecognizedSwitches, let ble else { return false }
+        confirmedV3FirmwareVersion = ble.firmwareVersion
+        ble.log("专属固件类型由用户确认（仅本次连接）；EAP 与召唤值仍以盒子回读为准")
+        return true
+    }
+
+    @discardableResult
+    func clearCurrentV3FirmwareConfirmation() -> Bool {
+        guard canEditRecognizedSwitches else { return false }
+        confirmedV3FirmwareVersion = nil
+        ble?.log("已清除本次连接的专属固件确认")
+        return true
     }
 
     /// nil 沿用未连接时的未知占位；false 是已识别且确认为关闭，两者不能混用。
@@ -500,6 +534,7 @@ final class XTBoxEngine: ObservableObject {
     // MARK: OTA
 
     private func setOtaState(_ s: XTO.OtaState, _ msg: String) {
+        if s == .enteringOTA { confirmedV3FirmwareVersion = nil }
         otaState = s
         if !msg.isEmpty { otaMessage = msg }
         if s == .idle { otaProgress = 0 }
