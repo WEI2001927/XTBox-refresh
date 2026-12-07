@@ -9,6 +9,9 @@
 import SwiftUI
 import Foundation
 import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - 主题
 
@@ -435,6 +438,7 @@ struct ContentView: View {
     @State private var localFirmware: [URL] = []
     @State private var diagnosticsOpen = false
     @State private var followLog = true
+    @State private var hasCopiedLog = false
     @Environment(\.dynamicTypeSize) private var logDynamicTypeSize
     @State private var logMode: LogDisplayMode = .summary
     @State private var showLogExportError = false
@@ -462,16 +466,17 @@ struct ContentView: View {
 
     /// 开关标识与顺序对齐镜像站 app.js 的 SW_DEFS，支持说明以当前设备为准。
     private static let switchDefs: [SwitchItem] = [
-        SwitchItem(id: "AP_293",    label: "0x293 全程 AP", desc: "自动变道 / AP 注入"),
-        SwitchItem(id: "TLSSC_3FD", label: "0x3FD 红绿灯启停", desc: "交通灯识别启停"),
+        SwitchItem(id: "AP_293",    label: "AP自动变道",
+                   desc: "启用 AP 自动变道；与 EAP 界面层级注入互斥，开启时关闭 EAP，后打开的生效。"),
+        SwitchItem(id: "TLSSC_3FD", label: "红绿灯自动启停", desc: "识别红绿灯并自动启停（以当前固件与车辆条件为准）。"),
         SwitchItem(id: "GOG",       label: "🚦 绿灯续行",
-                   desc: "红灯停稳后绿灯亮自动起步（须开下面的闸门使能）",
+                   desc: "开启时同步开启高速自动暂停。",
                    inverted: true, needs: "GOG_GATE"),
-        SwitchItem(id: "GOG_GATE",  label: "↳ 绿灯续行使能",
-                   desc: "固件闸门位，绿灯催起步的前置条件；不开则绿灯永不催"),
-        SwitchItem(id: "DND",       label: "0x3C2 免打扰", desc: "方向盘滚轮抑制"),
+        SwitchItem(id: "GOG_GATE",  label: "高速自动暂停",
+                   desc: "控制高速自动暂停。"),
+        SwitchItem(id: "DND",       label: "辅助AP提醒", desc: "控制辅助 AP 提醒。"),
         SwitchItem(id: "EAP",       label: "EAP 界面层级注入",
-                   desc: "需固件支持：启用界面层级注入与自动泊车；0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。",
+                   desc: "需固件支持：启用界面层级注入与自动泊车；与 AP自动变道互斥，开启时关闭 AP，后打开的生效。0x3FD mux1 层级改 7+b47，同时启用 0x331 收→改→重发（TLSSC 免重启）。",
                    specialFw: true),
         SwitchItem(id: "SUMMON",    label: "召唤解锁",
                    desc: "需固件支持，并同时启用 EAP；通过 0x3FD mux1 清 b19。",
@@ -599,7 +604,7 @@ struct ContentView: View {
 
     private var deviceOperationBusy: Bool {
         engine.isReading || engine.pendingSwitch != nil || engine.allOffBusy
-            || engine.isRecoveringWriteChannel
+            || engine.isFinishingFlash
     }
 
     private var connectionBusy: Bool {
@@ -793,7 +798,7 @@ struct ContentView: View {
                             .foregroundStyle(Theme.dim)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, 8)
-                        Text("「全部关闭」只清已识别的功能位；模式位（0x10 / 0x08）和未识别项保持原值。")
+                        Text("「全部关闭」保留绿灯续行（0x08）和高速自动暂停（0x10）的当前状态，其余开关全部关闭，包括 EAP 界面层级注入和召唤解锁。")
                             .appFont(12)
                             .foregroundStyle(Theme.dim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -819,7 +824,7 @@ struct ContentView: View {
                 Button {
                     Task { await engine.allOff() }
                 } label: {
-                    Text(engine.allOffBusy ? "正在关闭…" : "全部关闭（保留模式位）")
+                    Text(engine.allOffBusy ? "正在关闭…" : "全部关闭（仅保留 0x08 / 0x10）")
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
@@ -900,7 +905,7 @@ struct ContentView: View {
                     .foregroundStyle(Theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
                 if unmet {
-                    Text("⚠ 闸门使能未开，此功能不会生效")
+                    Text("高速自动暂停当前关闭")
                         .appFont(12)
                         .foregroundStyle(Theme.warn)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1117,7 +1122,7 @@ struct ContentView: View {
         }
     }
 
-    /// 预检到解除写通道锁定固定排布；抽屉覆盖正文，不添加滚动余量或移动入口。
+    /// 预检到开始刷写固定排布；抽屉覆盖正文，不添加滚动余量或移动入口。
     private func fwFixedArea(activePopup: FirmwarePopup?) -> some View {
         fwLowerBlock(activePopup: activePopup)
             // 吸收页面剩余高度，操作区保持顶对齐，常显提醒落在卡片底部。
@@ -1363,8 +1368,6 @@ struct ContentView: View {
         let pfOk = sel.map { preflight($0).ok } ?? false
         let flashDisabled = ble.state != .ready || sel == nil || !pfOk || !flashAgree
                             || otaBusy || deviceOperationBusy
-        let unlockDisabled = !engine.canRecoverWriteChannel
-        let unlockLabel = engine.isRecoveringWriteChannel ? "正在恢复写通道…" : "解除写通道锁定"
         let checkLabel = { [self] in
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: flashAgree ? "checkmark.square.fill" : "square")
@@ -1383,7 +1386,7 @@ struct ContentView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
                 .appFont(12)
-                .foregroundStyle(engine.otaMessage.isEmpty || engine.otaState == .recovering
+                .foregroundStyle(engine.otaMessage.isEmpty || engine.otaFailed
                                  ? Theme.warn : Theme.textBody)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -1422,16 +1425,6 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            fwOperation(activePopup == nil) {
-                Button(unlockLabel) { Task { await engine.unlockWriteChannel() } }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(unlockDisabled)
-                    .accessibilityIdentifier("firmware.operation.recover")
-                    .accessibilityHint("异常结束且连接盒子后，重新读取设备状态以恢复写通道")
-            } appearance: {
-                SecondaryButtonStyle.appearance(Text(unlockLabel), isEnabled: !unlockDisabled)
-            }
-
             Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
                 .appFont(12)
                 .foregroundStyle(Theme.dim)
@@ -1442,7 +1435,7 @@ struct ContentView: View {
     /// 「开始刷写」为什么是灰的，直接写出来，不用猜
     private var fwBlockReason: String? {
         if otaBusy { return "正在刷写，等它跑完。" }
-        if engine.isRecoveringWriteChannel { return "正在恢复写通道，读取完成后再开始刷写。" }
+        if engine.isFinishingFlash { return "正在刷新设备状态…" }
         if ble.state != .ready { return "先连上盒子，「开始刷写」才会亮。" }
         if deviceOperationBusy { return "正在读取或写入开关，完成后再开始刷写。" }
         guard let fw = engine.selectedFirmware else { return "还没选固件 —— 点上面那行挑一个。" }
@@ -1746,7 +1739,8 @@ struct ContentView: View {
                         .pickerStyle(.segmented)
                         .frame(minHeight: AppLayout.minimumHitSize)
                         .accessibilityIdentifier("log.mode")
-                        .accessibilityHint("简洁显示关键事件，详细显示最近的原始数据")
+                        .accessibilityHint("简洁显示关键事件，详细显示最近的原始数据；切换模式恢复跟随最新日志")
+                        .onChange(of: logMode) { _ in followLog = true }
 
                         Text(logMode == .summary
                              ? "后台数据已收起 \(ble.logStore.hiddenRoutineCount) 条 · 详细模式可查看"
@@ -1762,18 +1756,14 @@ struct ContentView: View {
                             Button("导出诊断日志") { exportLog() }
                                 .buttonStyle(SecondaryButtonStyle())
                                 .accessibilityIdentifier("log.export")
-                            Button { followLog.toggle() } label: {
-                                Image(systemName: followLog ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle")
-                                    .appFont(20)
-                                    .foregroundStyle(followLog ? Theme.accent2 : Theme.dim)
-                                    .frame(width: 48, height: 48)
-                                    .contentShape(Rectangle())
+                            Button { copyLog() } label: {
+                                Label(hasCopiedLog ? "已复制" : "复制日志", systemImage: "doc.on.doc")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("log.follow")
-                            .accessibilityLabel("跟随最新日志")
-                            .accessibilityValue(followLog ? "开启" : "已暂停")
-                            .accessibilityHint("拖动日志会暂停跟随；点按可切换")
+                            .buttonStyle(SecondaryButtonStyle())
+                            .accessibilityIdentifier("log.copy")
+                            .accessibilityLabel("复制日志")
+                            .accessibilityValue(hasCopiedLog ? "已复制" : "尚未复制")
+                            .accessibilityHint("复制完整中文摘要和原始诊断记录到剪贴板")
                         }
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -1781,6 +1771,7 @@ struct ContentView: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         }
+        .onDisappear { hasCopiedLog = false }
     }
 
     private var logCountText: String {
@@ -2028,6 +2019,14 @@ struct ContentView: View {
         fwPopup = nil
         ble.log("已选择本地固件：\(url.lastPathComponent) · \(fw.size) 字节")
         ble.log("  CRC \(fw.crcHex) · md5t \(fw.md5t)")
+    }
+
+    private func copyLog() {
+        #if canImport(UIKit)
+        // 与导出共用完整缓冲区及截断说明；只写剪贴板，不读取已有内容。
+        UIPasteboard.general.string = ble.logStore.exportText
+        hasCopiedLog = true
+        #endif
     }
 
     private func exportLog() {

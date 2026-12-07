@@ -772,7 +772,7 @@ struct XTLogStore {
         let caution = ["⚠", "失败", "超时", "不符", "被拒", "未同步", "拒绝", "尚未",
                        "没发现", "没找到", "不支持", "缺少", "未连接", "断开", "拦截", "重试", "未确认"]
         if hasWarningSymbol || caution.contains(where: { text.contains($0) }) { return (message, .warning) }
-        let success = ["读取完成", "读取成功", "已重新连接", "全部关闭完成", "已解除写通道锁定"]
+        let success = ["读取完成", "读取成功", "已重新连接", "全部关闭完成"]
         if success.contains(where: { text.contains($0) }) { return (message, .success) }
         return (message, .info)
     }
