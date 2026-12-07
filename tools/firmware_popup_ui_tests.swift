@@ -63,6 +63,9 @@ final class FirmwarePopupUITests: XCTestCase {
         assertNoStandaloneNotes()
 
         try verifyFixedFirmwareArea()
+        let recovery = app.buttons["firmware.operation.recover"]
+        try require("Recovery button remains visible while offline") { recovery.exists }
+        XCTAssertFalse(recovery.isEnabled, "Offline idle state must not expose a false unlock action")
 
         // Verify explicit dismissal as well as selecting a bundled firmware row.
         try open("selection")

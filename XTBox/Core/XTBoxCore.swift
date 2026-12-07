@@ -51,7 +51,7 @@ enum XTO {
     static let swMagic: UInt32   = 0x5854_3430   // "XT40"
 
     /// 协议上限：65535 包 × 256 字节
-    static let maxFirmwareBytes = 16 * 1024 * 1024
+    static let maxFirmwareBytes = 65535 * 256
 
     // MARK: 开关位（flags 单字节）
     static let flag293: UInt8      = 0x01   // 0x293 转向灯变道注入链闸门

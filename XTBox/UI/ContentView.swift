@@ -566,6 +566,7 @@ struct ContentView: View {
 
     private var deviceOperationBusy: Bool {
         engine.isReading || engine.pendingSwitch != nil || engine.allOffBusy
+            || engine.isRecoveringWriteChannel
     }
 
     private var connectionBusy: Bool {
@@ -1285,7 +1286,8 @@ struct ContentView: View {
         let pfOk = sel.map { preflight($0).ok } ?? false
         let flashDisabled = ble.state != .ready || sel == nil || !pfOk || !flashAgree
                             || otaBusy || deviceOperationBusy
-        let unlockDisabled = otaBusy || deviceOperationBusy
+        let unlockDisabled = !engine.canRecoverWriteChannel
+        let unlockLabel = engine.isRecoveringWriteChannel ? "正在恢复写通道…" : "解除写通道锁定"
         let checkLabel = { [self] in
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: flashAgree ? "checkmark.square.fill" : "square")
@@ -1304,7 +1306,8 @@ struct ContentView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text(engine.otaMessage.isEmpty ? "⚠️ 请注意固件是否正确，选错可能导致盒子变砖" : engine.otaMessage)
                 .appFont(12)
-                .foregroundStyle(engine.otaMessage.isEmpty ? Theme.warn : Theme.textBody)
+                .foregroundStyle(engine.otaMessage.isEmpty || engine.otaState == .recovering
+                                 ? Theme.warn : Theme.textBody)
                 .fixedSize(horizontal: false, vertical: true)
 
             fwOptionsSection(activePopup: activePopup)
@@ -1343,11 +1346,13 @@ struct ContentView: View {
             }
 
             fwOperation(activePopup == nil) {
-                Button("解除写通道锁定") { Task { await engine.unlockWriteChannel() } }
+                Button(unlockLabel) { Task { await engine.unlockWriteChannel() } }
                     .buttonStyle(SecondaryButtonStyle())
                     .disabled(unlockDisabled)
+                    .accessibilityIdentifier("firmware.operation.recover")
+                    .accessibilityHint("异常结束且连接盒子后，重新读取设备状态以恢复写通道")
             } appearance: {
-                SecondaryButtonStyle.appearance(Text("解除写通道锁定"), isEnabled: !unlockDisabled)
+                SecondaryButtonStyle.appearance(Text(unlockLabel), isEnabled: !unlockDisabled)
             }
 
             Text("刷写过程中不要锁屏、不要切后台、不要离开 App。刷完盒子会重启并暂时掉线，属正常现象。")
@@ -1360,6 +1365,7 @@ struct ContentView: View {
     /// 「开始刷写」为什么是灰的，直接写出来，不用猜
     private var fwBlockReason: String? {
         if otaBusy { return "正在刷写，等它跑完。" }
+        if engine.isRecoveringWriteChannel { return "正在恢复写通道，读取完成后再开始刷写。" }
         if ble.state != .ready { return "先连上盒子，「开始刷写」才会亮。" }
         if deviceOperationBusy { return "正在读取或写入开关，完成后再开始刷写。" }
         guard let fw = engine.selectedFirmware else { return "还没选固件 —— 点上面那行挑一个。" }
