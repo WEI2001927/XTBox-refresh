@@ -166,7 +166,28 @@ final class FirmwarePopupUITests: XCTestCase {
             }
         }
         capture("completed")
+        try verifyDisconnectedSwitches()
         try verifyLogPage()
+    }
+
+    /// The selected bundled file must leave all seven real offline controls unknown and disabled.
+    private func verifyDisconnectedSwitches() throws {
+        let switchTab = app.buttons["开关"]
+        try require("Switch dock button remains reachable") { switchTab.exists && switchTab.isHittable }
+        switchTab.tap()
+        let allOff = app.buttons["switch-all-off"]
+        try require("Switch page shows its real bulk control") { allOff.exists }
+        XCTAssertFalse(allOff.isEnabled, "Offline bulk action must remain disabled")
+        let keys = ["AP_293","TLSSC_3FD","DND","GOG","GOG_GATE","EAP","SUMMON"]
+        for key in keys {
+            let control = app.buttons["feature-switch-\(key)"]
+            try require("Offline \(key) remains visible in the accessibility tree") { control.exists }
+            XCTAssertFalse(control.isEnabled, "Offline or unidentified switches must remain disabled")
+            XCTAssertEqual(control.value as? String, "未连接，状态未知",
+                           "Offline control must retain unknown value rather than a false OFF state")
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44, "Switch hit area must preserve its 44pt height")
+        }
+        capture("switches-disconnected")
     }
 
     /// Uses real firmware-selection events already produced above; no fake BLE state or injected logs.

@@ -397,6 +397,27 @@ struct BLEReplyRegression {
             }
         }
 
+        // Swift 字符串按扩展字素匹配；三种警告符号都应保留级别，且不被明细前缀隐藏。
+        let warningSymbols = ["\u{26A0}", "\u{26A0}\u{FE0E}", "\u{26A0}\u{FE0F}"]
+        for symbol in warningSymbols {
+            for prefix in ["", "CRC ", "已扫到的设备："] {
+                let original = "\(prefix)\(symbol) 自定义提醒 opaque=0xE2"
+                try run("warning symbol variants survive prefixes: \(original)") {
+                    var store = XTLogStore()
+                    store.append(original, at: origin)
+                    try expect(store.entries.count == 1 && store.entries.first?.level == .warning,
+                               "warning symbol variant was hidden or misclassified")
+                    try expect(store.entries.first?.message == "\(prefix)自定义提醒 opaque=0xE2",
+                               "warning symbol cleanup changed the reason")
+                    try expect(store.diagnosticLines.first.map { originalBytes($0, equal: original) } == true,
+                               "warning symbol variant original was changed")
+                    try expect(store.hiddenRoutineCount == 0 && store.summaryRevision == 1 &&
+                               store.receivedFrames == 0 && store.sentFrames == 0,
+                               "warning symbol variant counted as hidden or wire data")
+                }
+            }
+        }
+
         // Fail visibly if a detail/noise prefix swallows a warning/error before severity detection.
         // These are preservation requirements, not a copy of the classifier implementation.
         let prefixedErrors: [(String, String, XTLogLevel)] = [

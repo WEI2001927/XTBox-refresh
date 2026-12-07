@@ -325,6 +325,36 @@ final class XTBoxEngine: ObservableObject {
         return isInverted(key) ? (flags & mask) == 0 : (flags & mask) != 0
     }
 
+    /// 纯位运算与设备识别分离；反向位和联动算法不构成允许写入的依据。
+    static func switchTarget(_ flags: UInt8, _ key: String, on desiredOn: Bool) -> UInt8? {
+        guard let mask = flagMask(key) else { return nil }
+        var target = flags
+        let setBit = desiredOn != isInverted(key)
+        if setBit { target |= mask } else { target &= ~mask }
+        if key == "GOG", desiredOn { target |= XTO.flagHWY }
+        return target
+    }
+
+    // MARK: 逐项识别（界面与用户操作入口共用）
+
+    /// 完整 XT40 状态同步后，保守策略仅开放四个基础配置位；其余功能还需要设备能力证据。
+    /// 当前协议没有逐项能力表，不能把待刷固件、版本名称或位值 0 当作支持证明。
+    var recognizedSwitchMask: UInt8 {
+        guard ble?.state == .ready, status != nil, channel == .v5 || channel == .covert else { return 0 }
+        return XTO.flag293 | XTO.flag3FD | XTO.flagDND | XTO.flagHWY
+    }
+
+    /// nil 沿用未连接时的未知占位；false 是已识别且确认为关闭，两者不能混用。
+    func recognizedSwitchValue(_ key: String) -> Bool? {
+        guard let mask = Self.flagMask(key), recognizedSwitchMask & mask == mask else { return nil }
+        return Self.isSwitchOn(flags, key)
+    }
+
+    var canEditRecognizedSwitches: Bool {
+        canStartSwitchWrite && recognizedSwitchMask != 0
+            && (channel != .covert || switchSettings != nil)
+    }
+
     // MARK: 写开关
 
     private var writeRequestID: UUID?
@@ -378,7 +408,7 @@ final class XTBoxEngine: ObservableObject {
     }
 
     func toggle(_ id: String) async {
-        guard canStartSwitchWrite, let mask = Self.flagMask(id) else { return }
+        guard canEditRecognizedSwitches, recognizedSwitchValue(id) != nil else { return }
         let desiredOn = !Self.isSwitchOn(flags, id)
         let session = connectionID
         pendingSwitch = id
@@ -387,36 +417,38 @@ final class XTBoxEngine: ObservableObject {
         }
         // 写入前再查询一次，基于盒子最新 flags 保留其它网站设置的无关位。
         guard await readState(), session == connectionID else { return }
-        var target = flags
-        let setBit = desiredOn != Self.isInverted(id)
-        if setBit { target |= mask } else { target &= ~mask }
-        if id == "GOG", desiredOn { target |= XTO.flagHWY }
+        guard recognizedSwitchValue(id) != nil,
+              let target = Self.switchTarget(flags, id, on: desiredOn) else { return }
         await applySwitches(target)
     }
 
     func allOff() async {
-        guard canStartSwitchWrite else { return }
+        guard canEditRecognizedSwitches else { return }
         let session = connectionID
         allOffBusy = true
         defer {
             if session == connectionID { allOffBusy = false }
         }
         guard await readState(), session == connectionID else { return }
-        // 保持现有「保留模式位」语义，不改变 GOG / GOG_GATE 的模式选择。
+        // 只关闭已识别功能；模式位、未识别功能位和保留位均沿用设备实际值。
         let keep = UInt8(XTO.flagHWY | XTO.flag3FDB38)
-        if await applySwitches(flags & keep) {
-            ble?.log("全部关闭完成（保留模式位）")
+        let clear = recognizedSwitchMask & ~keep
+        guard clear != 0 else { return }
+        if await applySwitches(flags & ~clear) {
+            ble?.log("全部关闭完成（保留模式位和未识别项）")
         }
     }
 
     func setR79Flag(_ bit: UInt8, on: Bool) async {
-        guard canStartSwitchWrite, bit != 0, bit & ~XTO.flagAll == 0 else { return }
+        guard canEditRecognizedSwitches, bit != 0,
+              bit & ~recognizedSwitchMask == 0 else { return }
         let session = connectionID
         pendingSwitch = "R79"
         defer {
             if session == connectionID { pendingSwitch = nil }
         }
-        guard await readState(), session == connectionID else { return }
+        guard await readState(), session == connectionID,
+              bit & ~recognizedSwitchMask == 0 else { return }
         var target = flags
         if on { target |= bit } else { target &= ~bit }
         await applySwitches(target)

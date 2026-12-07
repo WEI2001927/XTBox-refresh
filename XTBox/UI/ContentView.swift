@@ -477,12 +477,8 @@ struct ContentView: View {
                    specialFw: true)
     ]
 
-    /// 七项常显；状态取当前连接回读，操作取已确认的设备读写通道。
+    /// 七项常显；只对已识别项显示当前连接回读的开关值。
     private var visibleSwitches: [SwitchItem] { Self.switchDefs }
-
-    private var switchProtocolConfirmed: Bool {
-        engine.channel == .v5 || engine.channel == .covert
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -751,7 +747,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 10) {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("连接盒子并同步状态后，可操作下列开关。写入后会自动回读校验，界面以盒子实际返回的状态为准。")
+                        Text("连接盒子并同步状态后，仅已识别的开关可操作。未识别项保持灰色「—」，写入后以盒子实际回读为准。")
                             .appFont(13)
                             .foregroundStyle(Theme.dim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -776,7 +772,7 @@ struct ContentView: View {
                             .foregroundStyle(Theme.dim)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, 8)
-                        Text("「全部关闭」只清功能位，模式位（绿灯续行使能 0x10 / 绿灯续行 0x08）保留，不会被误清。")
+                        Text("「全部关闭」只清已识别的功能位；模式位（0x10 / 0x08）和未识别项保持原值。")
                             .appFont(12)
                             .foregroundStyle(Theme.dim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -805,8 +801,8 @@ struct ContentView: View {
                     Text(engine.allOffBusy ? "正在关闭…" : "全部关闭（保留模式位）")
                 }
                 .buttonStyle(SecondaryButtonStyle())
-                .disabled(ble.state != .ready || engine.status == nil || !switchProtocolConfirmed
-                          || deviceOperationBusy || otaBusy)
+                .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
+                .accessibilityIdentifier("switch-all-off")
             }
             .frame(maxHeight: .infinity, alignment: .top)
         }
@@ -814,10 +810,12 @@ struct ContentView: View {
 
     private func switchRow(_ sw: SwitchItem) -> some View {
         let connected = ble.state == .ready
-        let known = connected && engine.status != nil
-        let on = known && XTBoxEngine.isSwitchOn(engine.flags, sw.id)
-        let unmet = known && (sw.needs != nil) && on
-            && !XTBoxEngine.isSwitchOn(engine.flags, sw.needs ?? "")
+        let value = engine.recognizedSwitchValue(sw.id)
+        let known = value != nil
+        let on = value == true
+        let unknownText = !connected ? "状态未同步"
+            : (engine.isReading ? "正在读取" : (engine.status == nil ? "状态未同步" : "未识别"))
+        let unmet = on && (sw.needs.map { engine.recognizedSwitchValue($0) == false } == true)
         let busy = engine.pendingSwitch == sw.id
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
@@ -834,7 +832,7 @@ struct ContentView: View {
                         .background(Capsule().fill(Theme.warnBg))
                 }
                 if !known {
-                    Text(engine.isReading ? "正在读取" : "状态未同步")
+                    Text(unknownText)
                         .appFont(12, weight: .medium)
                         .foregroundStyle(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -869,12 +867,12 @@ struct ContentView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!known || !switchProtocolConfirmed || deviceOperationBusy || otaBusy)
+            .disabled(!known || !engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
             .accessibilityLabel(sw.label)
             .accessibilityValue(!connected ? "未连接，状态未知"
-                                : (!known ? (engine.isReading ? "正在读取，状态未知" : "状态未同步，状态未知")
-                                   : (on ? "开启" : "关闭")))
+                                : (!known ? "\(unknownText)，状态未知" : (on ? "开启" : "关闭")))
             .accessibilityHint(sw.desc)
+            .accessibilityIdentifier("feature-switch-\(sw.id)")
         }
         .padding(.vertical, 12)
         .padding(.horizontal, 8)

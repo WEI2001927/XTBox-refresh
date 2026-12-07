@@ -633,6 +633,13 @@ struct SwitchSyncRegression {
                 let expected = key == "GOG" ? flags & masks[index] == 0 : flags & masks[index] != 0
                 try check(XTBoxEngine.isSwitchOn(flags,key) == expected,"Engine bit table mismatch")
                 try check(XTSwitch.flagOn(flags,key) == expected,"Core bit table mismatch")
+                for desiredOn in [false, true] {
+                    let setBit = desiredOn != (key == "GOG")
+                    var target = setBit ? flags | masks[index] : flags & ~masks[index]
+                    if key == "GOG", desiredOn { target |= 0x10 }
+                    try check(XTBoxEngine.switchTarget(flags,key,on:desiredOn) == target,
+                              "pure toggle target changed inverse, prerequisite, or unrelated bits")
+                }
             }
         }
         // The original failure: arbitrary persisted flags must survive initial pure reads.
@@ -650,6 +657,13 @@ struct SwitchSyncRegression {
                             try check(ble.deviceFlags == flags && ble.writes.isEmpty,"initial read changed device state")
                             try check(!ble.requests.contains { $0[2] == 0x82 && $0[3] == 0 },"setting probe sent")
                             try check(engine.channel == (covert ? .covert : .v5),"query fallback selected wrong channel")
+                            try check(engine.recognizedSwitchMask == 0x17,"capability policy changed with auth bits, byte order, or channel")
+                            for (index, key) in keys.enumerated() {
+                                let expected: Bool? = masks[index] & 0x17 == 0 ? nil
+                                    : XTBoxEngine.isSwitchOn(flags,key)
+                                try check(engine.recognizedSwitchValue(key) == expected,
+                                          "unrecognized switch appeared on/off or recognized OFF became unknown")
+                            }
                             snapshots += 1
                         }
                     }
@@ -677,24 +691,50 @@ struct SwitchSyncRegression {
                 throw XTBLEError.unexpected("valid 144/0 page failed decode")
             }
         }
-        // Inverted GOG toggles both ways, with the prerequisite gate enabled only on opening.
-        for initial: UInt8 in [0x00,0x08,0x10,0x18,0x77,0x7F] {
+        // Raw inverse-bit mapping stays covered above; unknown features must not initiate device work.
+        for initial: UInt8 in [0x00,0x08,0x10,0x18,0x77,0x7F,0xFF] {
             let (ble, engine)=try await connected { $0.deviceFlags=initial }
-            let desired = !XTBoxEngine.isSwitchOn(initial,"GOG")
-            var expected = desired ? initial & ~UInt8(8) : initial | 8
-            if desired { expected |= 16 }
-            await engine.toggle("GOG")
-            try check(ble.writes == [expected],"GOG inverse toggle wrote wrong bit")
-            try check(engine.flags == expected && engine.intentFlags == expected,"GOG readback mismatch")
+            let before = ble.requests.count
+            for key in ["GOG","EAP","SUMMON","UNKNOWN"] {
+                try check(engine.recognizedSwitchValue(key) == nil,"unknown feature appeared confirmed")
+                await engine.toggle(key)
+            }
+            for bit: UInt8 in [0,0x08,0x20,0x40,0x21,0x7F,0x80] {
+                await engine.setR79Flag(bit,on:true)
+                await engine.setR79Flag(bit,on:false)
+            }
+            try check(ble.requests.count == before && ble.writes.isEmpty,"unknown or mixed-bit operation reached transport")
+            try check(ble.deviceFlags == initial && engine.flags == initial && engine.intentFlags == initial,
+                      "unknown feature changed preserved device flags")
         }
-        for (key, mask) in [("EAP",UInt8(0x20)),("SUMMON",UInt8(0x40))] {
-            let (ble, engine)=try await connected { $0.deviceFlags=8 }
-            engine.selectedFirmware = XTBoxEngine.Firmware(id:"stock_pending_file",label:"待刷文件",note:"",group:"测试",url:nil,data:[])
-            await engine.toggle(key)
-            try check(ble.deviceFlags == (8 | mask) && engine.flags == ble.deviceFlags,"special switch incorrectly depends on pending firmware selection")
-            await engine.toggle(key)
-            try check(ble.deviceFlags == 8 && engine.flags == 8,"special switch did not close by actual readback")
+        let (selectionPeer, selectionEngine)=try await connected { $0.deviceFlags=0x77 }
+        let selectionRequests = selectionPeer.requests.count
+        for firmwareID in ["stock_pending_file","r3_eap","r4_summon","gog_patch"] {
+            selectionEngine.selectedFirmware = XTBoxEngine.Firmware(id:firmwareID,label:"待刷文件",note:"",group:"测试",url:nil,data:[])
+            try check(selectionEngine.recognizedSwitchMask == 0x17,"selected firmware invented device capabilities")
+            for key in ["GOG","EAP","SUMMON"] {
+                try check(selectionEngine.recognizedSwitchValue(key) == nil,"pending file unlocked unknown feature")
+                await selectionEngine.toggle(key)
+            }
         }
+        try check(selectionPeer.requests.count == selectionRequests && selectionPeer.writes.isEmpty
+                  && selectionEngine.flags == 0x77,"firmware selection probed or changed unknown features")
+        // All recognized controls remain writable; confirmed OFF is a valid value, not an unknown state.
+        for key in ["AP_293","TLSSC_3FD","DND","GOG_GATE"] {
+            let (ble, engine)=try await connected { $0.deviceFlags=0 }
+            guard let mask = XTBoxEngine.flagMask(key) else { fatalError("missing known feature mask") }
+            try check(engine.recognizedSwitchValue(key) == false && engine.canEditRecognizedSwitches,
+                      "confirmed OFF disabled a recognized control")
+            await engine.toggle(key)
+            try check(ble.writes == [mask] && engine.recognizedSwitchValue(key) == true,"recognized control failed to open")
+            await engine.toggle(key)
+            try check(ble.writes == [mask,0] && engine.recognizedSwitchValue(key) == false,"recognized control failed to close")
+        }
+        let (directPeer, directEngine)=try await connected { $0.deviceFlags=0xF0 }
+        await directEngine.setR79Flag(0x03,on:true)
+        await directEngine.setR79Flag(0x03,on:false)
+        try check(directPeer.writes == [0xF3,0xF0] && directEngine.flags == 0xF0,
+                  "recognized direct-bit write lost unknown or reserved bits")
         // Preserve changes made externally since the displayed snapshot; do not flip a fresh bit blindly.
         let (peer, app)=try await connected { $0.deviceFlags=0x28 }
         peer.deviceFlags=0x6A
@@ -715,13 +755,33 @@ struct SwitchSyncRegression {
         try check(noAck.writes == [9] && noAckEngine.flags == 9,"missing ACK skipped actual readback or resent save")
         try check(noAck.logs.contains { $0.contains("回读一致") },"successful no-ACK readback not confirmed")
         let (missing, missingEngine)=try await connected { $0.failSettings=true }
+        let missingRequests = missing.requests.count
+        try check(!missingEngine.canEditRecognizedSwitches,"missing covert settings left editing enabled")
         await missingEngine.toggle("AP_293")
-        try check(missing.writes.isEmpty,"covert write guessed unknown settings")
+        await missingEngine.allOff()
+        await missingEngine.setR79Flag(0x01,on:true)
+        try check(missing.writes.isEmpty && missing.requests.count == missingRequests,"covert write guessed unknown settings or initiated work")
+        let (readingPeer, readingEngine)=try await connected()
+        readingPeer.holdNextPageOne = true
+        let reading = Task { await readingEngine.readState() }
+        try await settle { readingPeer.heldReply != nil }
+        try check(readingEngine.recognizedSwitchMask == 0 && !readingEngine.canEditRecognizedSwitches,
+                  "refresh retained confirmed controls")
+        for key in keys { try check(readingEngine.recognizedSwitchValue(key) == nil,"refresh showed a stale on/off value") }
+        let readingRequests = readingPeer.requests.count
+        await readingEngine.toggle("AP_293")
+        await readingEngine.allOff()
+        await readingEngine.setR79Flag(0x01,on:true)
+        try check(readingPeer.requests.count == readingRequests && readingPeer.writes.isEmpty,"refresh allowed overlapping switch work")
+        try resumePage(readingPeer)
+        let readingResult = await reading.value
+        try check(readingResult && readingEngine.recognizedSwitchMask == 0x17,"successful refresh did not restore recognized controls")
         let (refreshPeer, refreshEngine)=try await connected { $0.deviceFlags=0x77 }
         refreshPeer.failReads=true
         let failedRead = await refreshEngine.readState()
         try check(!failedRead,"failed query reported success")
-        try check(refreshEngine.status == nil,"failed query left state confirmed")
+        try check(refreshEngine.status == nil && refreshEngine.recognizedSwitchMask == 0
+                  && !refreshEngine.canEditRecognizedSwitches,"failed query left state confirmed")
         await refreshEngine.toggle("AP_293")
         await refreshEngine.allOff()
         try check(refreshPeer.writes.isEmpty,"unknown state allowed a write")
@@ -732,13 +792,19 @@ struct SwitchSyncRegression {
         refreshPeer.corruptPage=nil
         refreshPeer.deviceFlags=8
         refreshPeer.state = .idle
-        try check(refreshEngine.status == nil,"disconnect left old state confirmed")
+        try check(refreshEngine.status == nil && refreshEngine.recognizedSwitchMask == 0
+                  && keys.allSatisfy { refreshEngine.recognizedSwitchValue($0) == nil },"disconnect left old state confirmed")
         refreshPeer.state = .ready
         try await settle { refreshEngine.status?.flags == 8 && !refreshEngine.isReading }
         try check(refreshEngine.flags == 8,"reconnect reused previous client's state")
-        let (offPeer, offEngine)=try await connected { $0.deviceFlags=0x77 }
-        await offEngine.allOff()
-        try check(offPeer.deviceFlags == (0x77 & 0x18) && offEngine.flags == offPeer.deviceFlags,"allOff changed preserved mode semantics")
+        for initial: UInt8 in [0x00,0x08,0x77,0x7F,0xFF] {
+            let (offPeer, offEngine)=try await connected { $0.deviceFlags=initial }
+            await offEngine.allOff()
+            let expected = initial & ~UInt8(0x07)
+            try check(offPeer.writes == [expected] && offPeer.deviceFlags == expected
+                      && offEngine.flags == expected,"allOff changed unknown, mode, or reserved bits")
+            try check((offPeer.deviceFlags & 0xF8) == (initial & 0xF8),"allOff lost a preserved bit")
+        }
         // An old connection's suspended response must not overwrite a new snapshot.
         let delayed=XTBoxBLE(); delayed.holdNextPageOne=true
         let delayedEngine=XTBoxEngine(ble:delayed)

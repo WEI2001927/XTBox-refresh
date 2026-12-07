@@ -721,7 +721,9 @@ struct XTLogStore {
                               "已中止", "缺少", "空文件", "未获得", "未开启", "断开", "未确认", "未读到", "已停止"]
         let lowercased = text.lowercased()
         let englishFailure = ["error", "failed", "failure", "timeout"].contains { lowercased.contains($0) }
-        let hasProblem = englishFailure || problemMarkers.contains(where: { text.contains($0) })
+        // 警告符号可能附带文本/表情变体选择符，按基础 Unicode 标量识别。
+        let hasWarningSymbol = text.unicodeScalars.contains { $0.value == 0x26A0 }
+        let hasProblem = hasWarningSymbol || englishFailure || problemMarkers.contains(where: { text.contains($0) })
         if !hasProblem {
             if text.hasPrefix("跳过 "), text.contains("不是小特盒子") { return nil }
             if text.hasPrefix("已扫到的设备：") || text.hasPrefix("发现设备 ") { return nil }
@@ -757,6 +759,8 @@ struct XTLogStore {
         let message = text
             .replacingOccurrences(of: "❌ ", with: "")
             .replacingOccurrences(of: "⚠️ ", with: "")
+            .replacingOccurrences(of: "\u{26A0}\u{FE0E} ", with: "")
+            .replacingOccurrences(of: "⚠ ", with: "")
             .replacingOccurrences(of: "✅ ", with: "")
             .replacingOccurrences(of: "🔓 ", with: "")
             .replacingOccurrences(of: "status=", with: "盒子应答码=")
@@ -767,7 +771,7 @@ struct XTLogStore {
         if englishFailure || fatal.contains(where: { text.contains($0) }) { return (message, .error) }
         let caution = ["⚠", "失败", "超时", "不符", "被拒", "未同步", "拒绝", "尚未",
                        "没发现", "没找到", "不支持", "缺少", "未连接", "断开", "拦截", "重试", "未确认"]
-        if caution.contains(where: { text.contains($0) }) { return (message, .warning) }
+        if hasWarningSymbol || caution.contains(where: { text.contains($0) }) { return (message, .warning) }
         let success = ["读取完成", "读取成功", "已重新连接", "全部关闭完成", "已解除写通道锁定"]
         if success.contains(where: { text.contains($0) }) { return (message, .success) }
         return (message, .info)
