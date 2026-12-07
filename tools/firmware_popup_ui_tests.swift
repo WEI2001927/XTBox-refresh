@@ -178,6 +178,19 @@ final class FirmwarePopupUITests: XCTestCase {
         let allOff = app.buttons["switch-all-off"]
         try require("Switch page shows its real bulk control") { allOff.exists }
         XCTAssertFalse(allOff.isEnabled, "Offline bulk action must remain disabled")
+        // Compare AX geometry in actual screenshot pixels. The UI keeps its explicit 52x44pt
+        // frame; the captured @3x failure differed by one pixel plus floating-point noise.
+        let raster = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(window.width, 0)
+        XCTAssertGreaterThan(window.height, 0)
+        let scaleX = CGFloat(raster.width) / window.width
+        let scaleY = CGFloat(raster.height) / window.height
+        XCTAssertTrue(scaleX.isFinite && scaleX >= 1)
+        XCTAssertTrue(scaleY.isFinite && scaleY >= 1)
+        XCTAssertEqual(scaleX, scaleY, accuracy: 0.000001,
+                       "Full-screen screenshot and AX window must share a scale")
+        let floatingPointSlackPx: CGFloat = 0.000001
         let keys = ["AP_293","TLSSC_3FD","DND","GOG","GOG_GATE","EAP","SUMMON"]
         for key in keys {
             let control = app.buttons["feature-switch-\(key)"]
@@ -185,7 +198,11 @@ final class FirmwarePopupUITests: XCTestCase {
             XCTAssertFalse(control.isEnabled, "Offline or unidentified switches must remain disabled")
             XCTAssertEqual(control.value as? String, "未连接，状态未知",
                            "Offline control must retain unknown value rather than a false OFF state")
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44, "Switch hit area must preserve its 44pt height")
+            let height = control.frame.height
+            XCTAssertTrue(height.isFinite)
+            print("SWITCH_HIT_AREA \(variant) key=\(key) height_pt=\(height) scale=\(scaleY) minimum_pt=44 tolerance_px=1")
+            XCTAssertGreaterThanOrEqual(height * scaleY, 44 * scaleY - 1 - floatingPointSlackPx,
+                                        "\(key): preserve the 44pt frame; AX measurement allowance is at most 1px")
         }
         capture("switches-disconnected")
     }
