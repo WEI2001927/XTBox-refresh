@@ -251,22 +251,30 @@ struct PrimaryButtonStyle: ButtonStyle {
 }
 
 struct SecondaryButtonStyle: ButtonStyle {
-    /// 禁用时只留淡字淡框，别让人以为还能点
+    /// 禁用时只留淡字淡框，别让人以为还能点。
     @Environment(\.isEnabled) private var isEnabled
+    private let compact: Bool
 
-    func makeBody(configuration: Configuration) -> some View {
-        Self.appearance(configuration.label, isEnabled: isEnabled, isPressed: configuration.isPressed)
+    init(compact: Bool = false) {
+        self.compact = compact
     }
 
-    fileprivate static func appearance<Label: View>(_ label: Label, isEnabled: Bool, isPressed: Bool = false) -> some View {
+    func makeBody(configuration: Configuration) -> some View {
+        Self.appearance(configuration.label, isEnabled: isEnabled,
+                        isPressed: configuration.isPressed, compact: compact)
+    }
+
+    fileprivate static func appearance<Label: View>(_ label: Label, isEnabled: Bool,
+                                                      isPressed: Bool = false,
+                                                      compact: Bool = false) -> some View {
         label
-            .appFont(15, weight: .medium)
+            .appFont(compact ? 12 : 15, weight: .medium)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(isEnabled ? Theme.textBody : Theme.dim)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 12)
+            .padding(.horizontal, compact ? 6 : 10)
+            .padding(.vertical, compact ? 2 : 12)
             .frame(minHeight: AppLayout.minimumHitSize)
             .contentShape(Rectangle())
             .background(
@@ -1038,55 +1046,51 @@ struct ContentView: View {
                         }
                 }
             }
-            // 抽屉覆盖正文但不参与排版；滑动和淡入淡出都发生在各自裁剪区域里。
-            .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
-                GeometryReader { geometry in
-                    ZStack(alignment: .topLeading) {
-                        ForEach(FirmwarePopup.allCases, id: \.self) { popup in
-                            if let trigger = anchors[.trigger(popup)],
-                               let viewport = anchors[.viewport],
-                               let reminder = anchors[.reminder] {
-                                let triggerBounds = geometry[trigger]
-                                let top = triggerBounds.maxY + 6
-                                let availableHeight = max(0, geometry[reminder].minY - 10 - top)
-                                let width = max(0, geometry.size.width - AppLayout.cardInset * 2)
-                                if width > 0 && availableHeight >= 76 &&
-                                    (popup == .selection || triggerBounds.minY >= geometry[viewport].minY - 1) {
-                                    // 固件与预检按内容高度收缩；刷写参数保留原来的高度上限。
-                                    let height = popup == .options
-                                        ? min(AppLayout.firmwareListHeight, availableHeight) : availableHeight
-                                    fwPopupStage(popup, isOpen: activePopup == popup, width: width, height: height)
-                                        .offset(x: AppLayout.cardInset, y: top)
-                                        .zIndex(activePopup == popup ? 1 : 0)
-                                }
+            // 抽屉与运行日志在同一锚点读取层中绘制，避免嵌套 preference overlay 丢失日志锚点。
+            logDisclosure
+        }
+        .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
+            GeometryReader { geometry in
+                ZStack(alignment: .topLeading) {
+                    ForEach(FirmwarePopup.allCases, id: \.self) { popup in
+                        if let trigger = anchors[.trigger(popup)],
+                           let viewport = anchors[.viewport],
+                           let reminder = anchors[.reminder] {
+                            let triggerBounds = geometry[trigger]
+                            let top = triggerBounds.maxY + 6
+                            let availableHeight = max(0, geometry[reminder].minY - 10 - top)
+                            let width = max(0, geometry.size.width - AppLayout.cardInset * 2)
+                            if width > 0 && availableHeight >= 76 &&
+                                (popup == .selection || triggerBounds.minY >= geometry[viewport].minY - 1) {
+                                // 固件与预检按内容高度收缩；刷写参数保留原来的高度上限。
+                                let height = popup == .options
+                                    ? min(AppLayout.firmwareListHeight, availableHeight) : availableHeight
+                                fwPopupStage(popup, isOpen: activePopup == popup, width: width, height: height)
+                                    .offset(x: AppLayout.cardInset, y: top)
+                                    .zIndex(activePopup == popup ? 1 : 0)
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-            }
 
-            logDisclosure
-        }
-        // 日志面板占用固件选择行与常显刷写警示之间的空间，不推动底部入口或导航。
-        .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
-            GeometryReader { geometry in
-                if logPanelOpen,
-                   let selection = anchors[.trigger(.selection)],
-                   let operation = anchors[.operation] {
-                    let top = geometry[selection].maxY + 8
-                    let bottom = geometry[operation].minY - 8
-                    let regionHeight = max(0, bottom - top)
-                    let height = min(regionHeight, logPanelHeight(in: regionHeight))
-                    if height > 0 {
-                        logPanel
-                            .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2), height: height)
-                            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: -4)
-                            .transition(drawerTransition(from: .bottom))
-                            .position(x: geometry.size.width / 2, y: bottom - height / 2)
-                            .zIndex(2)
+                    if logPanelOpen,
+                       let selection = anchors[.trigger(.selection)],
+                       let operation = anchors[.operation] {
+                        let top = geometry[selection].maxY + 8
+                        let bottom = geometry[operation].minY - 4
+                        let regionHeight = max(0, bottom - top)
+                        let height = min(regionHeight, logPanelHeight(in: regionHeight))
+                        let compact = usesCompactLogPanelLayout(for: height)
+                        if height > 0 {
+                            logPanel(compact: compact)
+                                .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2), height: height)
+                                .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: -4)
+                                .transition(drawerTransition(from: .bottom))
+                                .position(x: geometry.size.width / 2, y: bottom - height / 2)
+                                .zIndex(2)
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
     }
@@ -1503,13 +1507,24 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(10)
+            }
+            .frame(minHeight: 0, maxHeight: contentHeight > 0 ? contentHeight : .infinity)
+            // 在滚动视口之外测量正文的自然高度；直接测 ScrollView 内容会读到视口高度，
+            // 说明变短后抽屉仍会保持旧的最大高度。
+            .background(alignment: .top) {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
                     .onContentHeightChange { height in
                         if abs((firmwarePopupContentHeights[popup] ?? 0) - height) > 0.5 {
                             firmwarePopupContentHeights[popup] = height
                         }
                     }
             }
-            .frame(minHeight: 0, maxHeight: contentHeight > 0 ? contentHeight : .infinity)
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.55)))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
@@ -1785,9 +1800,8 @@ struct ContentView: View {
             if opening {
                 followLog = true
                 fwPopup = nil
-            } else {
-                hasCopiedLog = false
             }
+            hasCopiedLog = false
             withAnimation(drawerAnimation) { logPanelOpen = opening }
         } label: {
             HStack(spacing: 10) {
@@ -1823,15 +1837,29 @@ struct ContentView: View {
         .accessibilitySortPriority(logPanelOpen ? 1 : 0)
     }
 
-    private func logPanelHeight(in availableHeight: CGFloat) -> CGFloat {
-        let largeText = logDynamicTypeSize.isAccessibilitySize
-        let fraction: CGFloat = largeText ? 0.88 : 0.72
-        let preferredMinimum: CGFloat = largeText ? 440 : 360
-        return min(max(0, availableHeight - 8), max(preferredMinimum, availableHeight * fraction))
+    private func usesCompactLogPanelLayout(for height: CGFloat) -> Bool {
+        let standardMinimumHeight = AppLayout.cardInset * 2
+            + AppLayout.minimumHitSize * 2
+            + 16 // 一行模式说明
+            + 50 // 默认字号的最小时间线视口
+            + 3 * 8 // 四个标准布局分区之间的间距
+            + 4 // 描边与布局取整余量
+        return logUsesCompactLayout || height < standardMinimumHeight
     }
 
-    private var logPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var logUsesCompactLayout: Bool {
+        logDynamicTypeSize >= .xxxLarge
+    }
+
+    private func logPanelHeight(in availableHeight: CGFloat) -> CGFloat {
+        let largeText = logUsesCompactLayout || logDynamicTypeSize.isAccessibilitySize
+        let fraction: CGFloat = largeText ? 0.88 : 0.72
+        let preferredMinimum: CGFloat = largeText ? 440 : 360
+        return min(max(0, availableHeight - 4), max(preferredMinimum, availableHeight * fraction))
+    }
+
+    private func logPanel(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 4 : 8) {
             Picker("日志显示方式", selection: $logMode) {
                 ForEach(LogDisplayMode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
@@ -1844,15 +1872,17 @@ struct ContentView: View {
             .onChange(of: logMode) { _ in followLog = true }
             .layoutPriority(1)
 
-            if !logDynamicTypeSize.isAccessibilitySize { logModeNotice }
+            if !compact {
+                logModeNotice
+            }
 
-            logTimeline
-                .frame(minHeight: 0, maxHeight: .infinity)
+            logTimeline(compact: compact)
+                .frame(minHeight: compact ? 55 : 50, maxHeight: .infinity)
 
-            logActions
+            logActions(compact: compact)
                 .layoutPriority(1)
         }
-        .padding(AppLayout.cardInset)
+        .padding(compact ? 8 : AppLayout.cardInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -1873,31 +1903,33 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private var logActions: some View {
-        if logDynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 8) {
-                logExportButton
-                logCopyButton
-            }
-        } else {
-            HStack(spacing: 8) {
-                logExportButton
-                logCopyButton
-            }
+    private func logActions(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            logExportButton(compact: compact)
+            logCopyButton(compact: compact)
         }
     }
 
-    private var logExportButton: some View {
-        Button("导出诊断日志") { exportLog() }
-            .buttonStyle(SecondaryButtonStyle())
-            .accessibilityIdentifier("log.export")
+    private func logExportButton(compact: Bool) -> some View {
+        Button { exportLog() } label: {
+            if compact {
+                Label("导出", systemImage: "square.and.arrow.up")
+            } else {
+                Text("导出诊断日志")
+            }
+        }
+        .buttonStyle(SecondaryButtonStyle(compact: compact))
+        .accessibilityIdentifier("log.export")
+        .accessibilityLabel("导出诊断日志")
     }
 
-    private var logCopyButton: some View {
+    private func logCopyButton(compact: Bool) -> some View {
         Button { copyLog() } label: {
-            Label(hasCopiedLog ? "已复制" : "复制日志", systemImage: "doc.on.doc")
+            Label(compact ? (hasCopiedLog ? "已复制" : "复制")
+                          : (hasCopiedLog ? "已复制" : "复制日志"),
+                  systemImage: "doc.on.doc")
         }
-        .buttonStyle(SecondaryButtonStyle())
+        .buttonStyle(SecondaryButtonStyle(compact: compact))
         .accessibilityIdentifier("log.copy")
         .accessibilityLabel("复制日志")
         .accessibilityValue(hasCopiedLog ? "已复制" : "尚未复制")
@@ -1963,15 +1995,15 @@ struct ContentView: View {
                                  lastLine: ble.logStore.diagnosticLines.last)
     }
 
-    private var logTimeline: some View {
+    private func logTimeline(compact: Bool) -> some View {
         // 先复制最近的原始数据，再枚举局部数组；不把切片索引用于源数组。
         let diagnosticLines = logMode == .detailed
             ? Array(ble.logStore.diagnosticLines.suffix(200)) : []
         return ScrollViewReader { reader in
             ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if logDynamicTypeSize.isAccessibilitySize { logModeNotice }
-                    logBufferNote
+                    if logDynamicTypeSize.isAccessibilitySize && !compact { logModeNotice }
+                    if !compact { logBufferNote }
                     if logMode == .summary {
                         if ble.logStore.entries.isEmpty {
                             Text("暂无关键事件。连接盒子后，这里会记录连接、操作结果和异常。")

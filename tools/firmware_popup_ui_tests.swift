@@ -88,7 +88,10 @@ final class FirmwarePopupUITests: XCTestCase {
         let selectedName = popup("preflight").staticTexts["\(firstFirmwareID).bin"]
         try require("Preflight shows the selected file") { selectedName.exists && selectedName.isHittable }
         capture("preflight-content")
-        let longPreflightHeight = popup("preflight").frame.height
+        let longPreflightViewportHeight = popup("preflight").scrollViews.firstMatch.frame.height
+        let longNotesHeight = popup("preflight").staticTexts[
+            "firmware.preflight.notes"
+        ].frame.height
         try verifyMergedNotes(firmwareID: firstFirmwareID, prefix: firstNotePrefix,
                               suffix: firstNoteSuffix)
         try close("preflight", fromTrigger: true)
@@ -119,8 +122,11 @@ final class FirmwarePopupUITests: XCTestCase {
         }
         try open("preflight", suffix: "changed-firmware")
         if variant == "default" {
-            try require("Shorter firmware notes must shrink the preflight drawer after measurement settles") {
-                self.popup("preflight").frame.height < longPreflightHeight - 8
+            let shortNotes = popup("preflight").staticTexts["firmware.preflight.notes"]
+            try require("Shorter firmware notes must shrink the preflight content viewport and notes after measurement settles") {
+                shortNotes.exists
+                    && shortNotes.frame.height < longNotesHeight - 8
+                    && self.popup("preflight").scrollViews.firstMatch.frame.height < longPreflightViewportHeight - 8
             }
         }
         try verifyMergedNotes(firmwareID: secondFirmwareID, prefix: secondNote,
@@ -244,6 +250,12 @@ final class FirmwarePopupUITests: XCTestCase {
         let selection = trigger("selection")
         let options = trigger("options")
         let warning = app.staticTexts[flashWarning]
+        let latestFirmwareLog = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "已选择内置固件：稳定版 · 稳定版·表盘兼容")
+        ).firstMatch
+        let loadedFirmwareLog = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "默认已选：")
+        ).firstMatch
         try require("Runtime logs are collapsed at the bottom of the firmware page") {
             disclosure.exists && disclosure.isHittable
                 && (disclosure.value as? String)?.contains("已收起") == true
@@ -258,10 +270,21 @@ final class FirmwarePopupUITests: XCTestCase {
         disclosure.tap()
         try require("Runtime log panel opens on the firmware page while the warning and dock stay visible") {
             (disclosure.value as? String)?.contains("已展开") == true
-                && panel.exists && mode.exists && mode.buttons["简洁"].isSelected && summary.isHittable
+                && panel.exists && mode.exists && mode.buttons["简洁"].isSelected
                 && export.exists && export.isHittable && copy.exists && copy.isHittable
                 && selection.isHittable && options.isHittable
                 && warning.isHittable && self.app.buttons["诊断"].isHittable
+        }
+        try require("Runtime log timeline retains a readable viewport at this text size") {
+            summary.exists && summary.isHittable && summary.frame.height >= 50
+        }
+        try require("The latest real firmware-selection event is visible at the runtime log tail") {
+            guard latestFirmwareLog.exists else { return false }
+            let logFrame = latestFirmwareLog.frame
+            let viewport = summary.frame
+            return logFrame.width > 0 && logFrame.height > 0
+                && logFrame.maxY > viewport.minY + 1
+                && logFrame.minY < viewport.maxY - 1
         }
         XCTAssertLessThan(mode.frame.minY, disclosure.frame.minY)
         XCTAssertLessThan(selection.frame.maxY, panel.frame.minY,
@@ -275,6 +298,17 @@ final class FirmwarePopupUITests: XCTestCase {
         XCTAssertEqual(copy.label, "复制日志")
         XCTAssertFalse(app.buttons["log.follow"].exists)
         capture("firmware-log-summary")
+
+        if !loadedFirmwareLog.isHittable {
+            for _ in 0..<8 {
+                summary.swipeDown(velocity: .slow)
+                if loadedFirmwareLog.exists && loadedFirmwareLog.isHittable { break }
+            }
+        }
+        try require("The firmware startup event is reachable by scrolling the runtime log timeline") {
+            loadedFirmwareLog.exists && loadedFirmwareLog.isHittable
+        }
+        capture("firmware-log-startup")
 
         let crcDetails = NSPredicate(format: "label CONTAINS %@", " · CRC ")
         XCTAssertEqual(summary.staticTexts.matching(crcDetails).count, 0,
@@ -297,11 +331,10 @@ final class FirmwarePopupUITests: XCTestCase {
         XCTAssertFalse(app.sheets.firstMatch.exists)
 
         // A firmware popup and the log panel never remain open together.
-        let selection = trigger("selection")
         try require("Firmware selector remains available above the log overlay") { selection.exists && selection.isHittable }
         selection.tap()
         try require("Opening a firmware drawer closes the log panel") {
-            !panel.exists && popup("selection").exists
+            !panel.exists && self.popup("selection").exists
         }
         try close("selection")
 
@@ -374,21 +407,20 @@ final class FirmwarePopupUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(heading.frame.minY, version.frame.maxY - 1,
                                     "Firmware notes must follow all seven preflight rows")
         try reveal(heading, in: scrollView)
-        try reveal(note, in: scrollView)
-        // A long Text can be hittable while its last lines are still clipped. Move
-        // its lower edge into the actual panel viewport, not the outer page scroller.
-        for attempt in 0...8 {
-            if note.isHittable && note.frame.maxY <= scrollView.frame.maxY + 1
-                && note.frame.maxY > scrollView.frame.minY { break }
-            if attempt == 8 { break }
-            let previousBottom = note.frame.maxY
+        // Scroll until the complete note accessibility frame is inside the actual drawer viewport.
+        for _ in 0..<8 {
+            let noteFrame = note.frame
+            let viewport = scrollView.frame
+            if noteFrame.minY >= viewport.minY - 1 && noteFrame.maxY <= viewport.maxY + 1 { break }
             scrollView.swipeUp(velocity: .slow)
-            if abs(note.frame.maxY - previousBottom) < 1 { break }
         }
         try require("The final lines of the firmware explanation are readable inside preflight") {
-            note.exists && note.isHittable && note.frame.height > 0
-                && note.frame.maxY <= scrollView.frame.maxY + 1
-                && note.frame.maxY > scrollView.frame.minY
+            guard note.exists else { return false }
+            let noteFrame = note.frame
+            let viewport = scrollView.frame
+            return noteFrame.width > 0 && noteFrame.height > 0
+                && noteFrame.minY >= viewport.minY - 1
+                && noteFrame.maxY <= viewport.maxY + 1
         }
         try require("Flashing warning stays visible while reading notes") {
             let warning = self.app.staticTexts[self.flashWarning]
