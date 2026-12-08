@@ -54,6 +54,7 @@ private enum AppLayout {
     static let pageInset: CGFloat = 16
     static let cardInset: CGFloat = 16
     static let minimumHitSize: CGFloat = 44
+    static let diagnosticGap: CGFloat = 8
     static let firmwareListHeight: CGFloat = 288
 }
 
@@ -275,20 +276,22 @@ struct SecondaryButtonStyle: ButtonStyle {
 }
 
 struct NavigationContainer<Content: View>: View {
+    private let bottomInset: CGFloat
     private let content: () -> Content
 
-    init(@ViewBuilder content: @escaping () -> Content) {
+    init(bottomInset: CGFloat = 12, @ViewBuilder content: @escaping () -> Content) {
+        self.bottomInset = bottomInset
         self.content = content
     }
 
     var body: some View {
-        // 整页固定：不滚动，板块要么自己定高，要么用 fillsHeight 撑满后内部开小窗口滚
+        // 容器本身不滚动，由各页面处理内容溢出和底部间距。
         VStack(alignment: .leading, spacing: 12) {
             content()
         }
         .padding(.horizontal, AppLayout.pageInset)
         .padding(.top, 4)
-        .padding(.bottom, 12)
+        .padding(.bottom, bottomInset)
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .clipped()
@@ -375,8 +378,7 @@ struct ContentView: View {
     @State private var fwPopup: FirmwarePopup?
     @State private var flashAgree = false
     @State private var localFirmware: [URL] = []
-    @State private var showDiagnosticDetails = false
-    @State private var logPanelHeights: [LogPanelPart: CGFloat] = [:]
+    @State private var diagnosticContentHeight: CGFloat = 0
     @State private var logPanelOpen = false
     @State private var followLog = true
     @State private var hasCopiedLog = false
@@ -389,17 +391,6 @@ struct ContentView: View {
     private enum LogDisplayMode: String, CaseIterable, Identifiable {
         case summary = "简洁", detailed = "详细"
         var id: String { rawValue }
-    }
-
-    private enum LogPanelPart: Hashable { case controls, timeline, actions }
-
-    private struct LogPanelHeightKey: PreferenceKey {
-        static let defaultValue: [LogPanelPart: CGFloat] = [:]
-
-        static func reduce(value: inout [LogPanelPart: CGFloat],
-                           nextValue: () -> [LogPanelPart: CGFloat]) {
-            value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-        }
     }
 
     private struct DiagnosticScrollRevision: Equatable {
@@ -441,7 +432,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            NavigationContainer {
+            NavigationContainer(bottomInset: tab == .log ? 4 : 12) {
                 switch tab {
                 case .link:     linkSection
                 case .switches: switchesSection
@@ -1659,13 +1650,11 @@ struct ContentView: View {
     // MARK: 诊断与运行日志
 
     private var diagnosticsSection: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             GeometryReader { viewport in
-                // 固定诊断卡和日志浮层是两层；主区不注册滚动或拖动手势。
+                // 浮层只遮盖诊断区下部，不挪动诊断、日志入口或底栏。
                 ZStack(alignment: .bottom) {
-                    diagnosticsDashboard(in: viewport.size)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("diagnostics.card")
+                    diagnosticsContent(availableHeight: viewport.size.height)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .allowsHitTesting(!logPanelOpen)
                         .accessibilityHidden(logPanelOpen)
@@ -1678,180 +1667,86 @@ struct ContentView: View {
                             .zIndex(1)
                     }
                 }
+                .background(alignment: .top) {
+                    // 用同宽、自然高度的诊断卡测量；拉开的组距不参与测量。
+                    diagnosticsCard()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                        .onContentHeightChange { diagnosticContentHeight = $0 }
+                }
                 .clipped()
             }
 
             logDisclosure
+                .layoutPriority(1)
         }
-        .sheet(isPresented: $showDiagnosticDetails) { diagnosticDetailsSheet }
     }
 
     @ViewBuilder
-    private func diagnosticsDashboard(in size: CGSize) -> some View {
-        if logDynamicTypeSize.isAccessibilitySize || (size.width < 310 && logDynamicTypeSize >= .xxLarge) {
-            diagnosticsOverview
-        } else if #available(iOS 16, *) {
-            ViewThatFits(in: .vertical) {
-                diagnosticsCard.fixedSize(horizontal: false, vertical: true)
-                diagnosticsOverview
-            }
-        } else if size.height >= (logDynamicTypeSize >= .xxLarge ? 410 : 330) {
-            diagnosticsCard
+    private func diagnosticsContent(availableHeight: CGFloat) -> some View {
+        if diagnosticContentHeight > 0 && diagnosticContentHeight <= availableHeight {
+            // 四组之间有三条分隔线、六处间距。余量分到组之间，不堆到末行下面。
+            let extraPerGap = (availableHeight - diagnosticContentHeight) / 6
+            diagnosticsCard(groupSpacing: AppLayout.diagnosticGap + extraPerGap)
+                .fixedSize(horizontal: false, vertical: true)
         } else {
-            diagnosticsOverview
+            // 小屏或大字溢出时，滚动整个诊断区，不在卡内套小滚动窗口。
+            ScrollView(.vertical, showsIndicators: true) {
+                diagnosticsCard()
+            }
+            .accessibilityIdentifier("diagnostics.list")
         }
     }
 
-    private var diagnosticsCard: some View {
+    private func diagnosticsCard(groupSpacing: CGFloat = AppLayout.diagnosticGap) -> some View {
         Card(title: "诊断与通信") {
-            diagnosticBand {
-                diagnosticCell("连接状态", diagnosticConnectionText,
-                               valueColor: ble.state == .ready ? Theme.ok : Theme.text)
-                diagnosticCell("状态同步", diagnosticSyncText)
-                diagnosticCell("通信通道", diagnosticChannelDisplay)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                diagnosticGroupTitle("盒子回报")
-                diagnosticBand {
-                    diagnosticCell("固件 flags", diagnosticFlagsText, numeric: engine.status != nil)
-                    diagnosticCell("3FD 设位", diagnosticSetText, numeric: engine.status != nil)
-                    diagnosticCell("3FD 清位", diagnosticClearText, numeric: engine.status != nil)
-                }
-            }
-
-            diagnosticBand {
-                diagnosticCell("App 本地记录", "\(engine.dangerBlocked) 次", detail: "保存指令拦截")
-                diagnosticCell("扩展诊断", "未读取", detail: "D1 · 0x370 EPAS")
-            }
-
-            Text("“未读取”不代表设备异常。")
+            Text("只显示已经读到的数据；“未读取”不代表设备异常。")
                 .appFont(12)
                 .foregroundStyle(Theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
-        }
-    }
 
-    private func diagnosticBand<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(alignment: .top, spacing: 10, content: content)
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.card2))
-    }
-
-    private func diagnosticCell(_ label: String, _ value: String, detail: String? = nil,
-                                numeric: Bool = false, valueColor: Color = Theme.text) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .appFont(12, weight: .medium)
-                .foregroundStyle(Theme.dim)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(value)
-                .appFont(16, weight: .semibold, design: numeric ? .monospaced : .default)
-                .foregroundStyle(valueColor)
-                .fixedSize(horizontal: false, vertical: true)
-            if let detail {
-                Text(detail)
-                    .appFont(12)
-                    .foregroundStyle(Theme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var diagnosticsOverview: some View {
-        Card(title: "诊断与通信") {
-            Text("\(diagnosticConnectionText) · \(diagnosticSyncText)")
-                .appFont(14)
-                .foregroundStyle(Theme.textBody)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("查看完整诊断") { showDiagnosticDetails = true }
-                .buttonStyle(SecondaryButtonStyle())
-                .accessibilityIdentifier("diagnostics.details.open")
-        }
-    }
-
-    private var diagnosticDetailsSheet: some View {
-        NavigationView {
-            ScrollView {
-                VStack(spacing: 10) {
-                    Card(title: "通信通道") {
-                        diagnosticRow("连接状态", ble.state.text)
-                        diagnosticRow("状态同步", diagnosticSyncText)
-                        diagnosticRow("当前通道", diagnosticChannelText)
-                    }
-                    Card(title: "盒子回报") {
-                        diagnosticRow("固件 flags", diagnosticFlagsText)
-                        diagnosticRow("3FD 设位计数", diagnosticSetText)
-                        diagnosticRow("3FD 清位计数", diagnosticClearText)
-                        diagnosticNote("这些数据来自盒子状态页。")
-                    }
-                    Card(title: "App 本地记录") {
-                        diagnosticRow("保存指令拦截", "\(engine.dangerBlocked) 次")
-                        diagnosticNote("只统计本机 App 拦截的指令。")
-                    }
-                    Card(title: "扩展诊断") {
-                        diagnosticRow("D1 固件调试帧", "未读取")
-                        diagnosticRow("0x370 EPAS 数据", "未读取")
-                        diagnosticNote("这两项当前未接入，未读取不代表设备异常。")
-                    }
+            VStack(alignment: .leading, spacing: groupSpacing) {
+                VStack(alignment: .leading, spacing: AppLayout.diagnosticGap) {
+                    diagnosticGroupTitle("盒子回报")
+                    diagnosticRow("连接状态", ble.state.text)
+                    diagnosticRow("状态同步", engine.status == nil ? "未同步" : "已同步")
+                    diagnosticRow("读取通道", diagnosticChannelText)
+                    diagnosticRow("固件 flags", engine.status == nil ? "未读取" : String(format: "0x%02X", engine.flags))
+                    diagnosticRow("3FD 设位计数", engine.status.map { "\($0.inj3fdSet)" } ?? "未读取")
+                    diagnosticRow("3FD 清位计数", engine.status.map { "\($0.inj3fdClear)" } ?? "未读取")
+                    diagnosticNote("计数来自盒子状态页；它们用于观察回读结果，不代表车辆功能已经通过实车验证。")
                 }
-                .padding(AppLayout.pageInset)
-            }
-            .accessibilityIdentifier("diagnostics.details.list")
-            .background(Theme.bg.ignoresSafeArea())
-            .navigationTitle("诊断详情")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showDiagnosticDetails = false }
-                        .accessibilityIdentifier("diagnostics.details.close")
+
+                Divider().overlay(Theme.line)
+                VStack(alignment: .leading, spacing: AppLayout.diagnosticGap) {
+                    diagnosticGroupTitle("App 本地记录")
+                    diagnosticRow("保存指令被 App 拦截", "\(engine.dangerBlocked) 次")
+                    diagnosticNote("这是本机 App 的门禁计数，不是盒子上报的诊断数据。")
+                }
+
+                Divider().overlay(Theme.line)
+                VStack(alignment: .leading, spacing: AppLayout.diagnosticGap) {
+                    diagnosticGroupTitle("扩展诊断")
+                    diagnosticRow("D1 固件调试帧", "未读取")
+                    diagnosticRow("0x370 EPAS 数据", "未读取")
+                    diagnosticNote("当前版本没有接入刷写台镜像站的 D1 主动上报或第 5 页 EPAS 侦察读取；这里不会用 0 代替未知。")
+                }
+
+                Divider().overlay(Theme.line)
+                VStack(alignment: .leading, spacing: AppLayout.diagnosticGap) {
+                    diagnosticGroupTitle("通信通道")
+                    diagnosticRow("144/0 隐道分页", engine.channel == .covert ? "当前通道" : "未使用")
+                    diagnosticRow("v5 / 0x82 分页", engine.channel == .v5 ? "当前通道" : "未使用")
                 }
             }
         }
-        .navigationViewStyle(.stack)
     }
-
-    private var diagnosticConnectionText: String {
-        switch ble.state {
-        case .idle: return "未连接"
-        case .bluetoothOff: return "蓝牙关闭"
-        case .unauthorized: return "权限未开"
-        case .unsupported: return "不支持 BLE"
-        case .scanning: return "搜索中"
-        case .connecting: return "连接中"
-        case .discovering: return "发现服务"
-        case .ready: return "已连接"
-        case .failed: return "连接失败"
-        }
-    }
-
-    private var diagnosticSyncText: String {
-        if engine.isReading { return "读取中" }
-        return engine.status == nil ? "未同步" : "已同步"
-    }
-
-    private var diagnosticChannelDisplay: String {
-        guard ble.state == .ready else { return "待连接" }
-        if engine.channel == .none && engine.isReading { return "读取中" }
-        return diagnosticChannelText
-    }
-
-    private var diagnosticFlagsText: String {
-        engine.status == nil ? "未读取" : String(format: "0x%02X", engine.flags)
-    }
-
-    private var diagnosticSetText: String { engine.status.map { "\($0.inj3fdSet)" } ?? "未读取" }
-    private var diagnosticClearText: String { engine.status.map { "\($0.inj3fdClear)" } ?? "未读取" }
 
     private var logDisclosure: some View {
         Button {
-            if logPanelOpen {
-                hasCopiedLog = false
-            } else {
-                logPanelHeights = [:]
-                followLog = true
-            }
+            if logPanelOpen { hasCopiedLog = false } else { followLog = true }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) {
                 logPanelOpen.toggle()
             }
@@ -1889,65 +1784,34 @@ struct ContentView: View {
         .accessibilitySortPriority(logPanelOpen ? 1 : 0)
     }
 
-    private var logVisibleCount: Int {
-        switch logMode {
-        case .summary: return ble.logStore.entries.count
-        case .detailed: return min(200, ble.logStore.diagnosticLines.count)
-        }
-    }
-
     private func logPanelHeight(in availableHeight: CGFloat) -> CGFloat {
         let largeText = logDynamicTypeSize.isAccessibilitySize
         let fraction: CGFloat = largeText ? 0.83 : 0.56
         let preferredMinimum: CGFloat = largeText ? 420 : 300
-        let cap = min(max(0, availableHeight - 8), max(preferredMinimum, availableHeight * fraction))
-        guard logVisibleCount <= 3,
-              let controls = logPanelHeights[.controls], let timeline = logPanelHeights[.timeline],
-              let actions = logPanelHeights[.actions] else { return cap }
-        // 短日志按实测内容高度收紧；长文或多条日志仍保留有上限的滚动区域。
-        return min(cap, controls + timeline + actions + 2 * AppLayout.cardInset + 16)
-    }
-
-    private func measuredLogPart<Content: View>(_ part: LogPanelPart,
-                                                @ViewBuilder content: () -> Content) -> some View {
-        content().background {
-            if logVisibleCount <= 3 {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: LogPanelHeightKey.self,
-                                           value: [part: ceil(geometry.size.height)])
-                }
-            }
-        }
+        return min(max(0, availableHeight - 8), max(preferredMinimum, availableHeight * fraction))
     }
 
     private var logPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
-            measuredLogPart(.controls) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("日志显示方式", selection: $logMode) {
-                        ForEach(LogDisplayMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(minHeight: AppLayout.minimumHitSize)
-                    .accessibilityIdentifier("log.mode")
-                    .accessibilityHint("简洁显示关键事件，详细显示最近的原始数据；切换模式恢复跟随最新日志")
-                    .onChange(of: logMode) { _ in followLog = true }
-
-                    if !logDynamicTypeSize.isAccessibilitySize { logModeNotice }
+            Picker("日志显示方式", selection: $logMode) {
+                ForEach(LogDisplayMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
                 }
             }
+            .pickerStyle(.segmented)
+            .frame(minHeight: AppLayout.minimumHitSize)
+            .accessibilityIdentifier("log.mode")
+            .accessibilityHint("简洁显示关键事件，详细显示最近的原始数据；切换模式恢复跟随最新日志")
+            .onChange(of: logMode) { _ in followLog = true }
             .layoutPriority(1)
+
+            if !logDynamicTypeSize.isAccessibilitySize { logModeNotice }
 
             logTimeline
                 .frame(minHeight: 0, maxHeight: .infinity)
 
-            measuredLogPart(.actions) { logActions }
+            logActions
                 .layoutPriority(1)
-        }
-        .onPreferenceChange(LogPanelHeightKey.self) { heights in
-            if logPanelOpen && logPanelHeights != heights { logPanelHeights = heights }
         }
         .padding(AppLayout.cardInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -2061,41 +1925,39 @@ struct ContentView: View {
             ? Array(ble.logStore.diagnosticLines.suffix(200)) : []
         return ScrollViewReader { reader in
             ScrollView(.vertical, showsIndicators: true) {
-                measuredLogPart(.timeline) {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if logDynamicTypeSize.isAccessibilitySize { logModeNotice }
-                        if logVisibleCount > 0 { logBufferNote }
-                        if logMode == .summary {
-                            if ble.logStore.entries.isEmpty {
-                                Text("暂无关键事件。连接盒子后，这里会记录连接、操作结果和异常。")
-                                    .appFont(14)
-                                    .foregroundStyle(Theme.dim)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            } else {
-                                ForEach(ble.logStore.entries) { entry in
-                                    logSummaryRow(entry)
-                                }
-                            }
-                        } else if diagnosticLines.isEmpty {
-                            Text("暂无原始数据。连接盒子后可在这里查看收发记录。")
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if logDynamicTypeSize.isAccessibilitySize { logModeNotice }
+                    logBufferNote
+                    if logMode == .summary {
+                        if ble.logStore.entries.isEmpty {
+                            Text("暂无关键事件。连接盒子后，这里会记录连接、操作结果和异常。")
                                 .appFont(14)
                                 .foregroundStyle(Theme.dim)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
-                            ForEach(Array(diagnosticLines.enumerated()), id: \.offset) { _, line in
-                                Text(line)
-                                    .appFont(14, design: .monospaced)
-                                    .foregroundStyle(Theme.textBody)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            ForEach(ble.logStore.entries) { entry in
+                                logSummaryRow(entry)
                             }
                         }
-                        Color.clear.frame(height: 1).id("log-tail")
+                    } else if diagnosticLines.isEmpty {
+                        Text("暂无原始数据。连接盒子后可在这里查看收发记录。")
+                            .appFont(14)
+                            .foregroundStyle(Theme.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ForEach(Array(diagnosticLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .appFont(14, design: .monospaced)
+                                .foregroundStyle(Theme.textBody)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(.trailing, 4)
+                    Color.clear.frame(height: 1).id("log-tail")
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .padding(.trailing, 4)
             }
             .id(logMode)
             .accessibilityIdentifier(logMode == .summary ? "log.summary.list" : "log.detail.list")
