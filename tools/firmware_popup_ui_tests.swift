@@ -45,7 +45,38 @@ final class FirmwarePopupUITests: XCTestCase {
         try runFirmwareFlow(category: "UICTContentSizeCategoryXXXL", name: "XXXL")
     }
 
-    private func runFirmwareFlow(category: String, name: String) throws {
+    func testFixedDiagnosticsAtAccessibilityTextSize() throws {
+        launch(category: "UICTContentSizeCategoryAccessibilityXXXL", name: "AX-XXXL-diagnostics")
+        let tab = app.buttons["诊断"]
+        try require("Diagnostics tab is reachable at the largest text size") { tab.isHittable }
+        tab.tap()
+
+        let details = app.buttons["diagnostics.details.open"]
+        let disclosure = app.buttons["log.disclosure"]
+        try require("Large text uses a fixed overview with explicit access to details") {
+            details.isHittable && disclosure.isHittable
+                && (disclosure.value as? String)?.contains("已收起") == true
+        }
+        XCTAssertEqual(app.scrollViews.count, 0, "The main card never scrolls, including at AX-XXXL")
+        capture("diagnostics-large-overview")
+        details.tap()
+        let list = app.scrollViews["diagnostics.details.list"]
+        let close = app.buttons["diagnostics.details.close"]
+        try require("Complete diagnostics opens as a separate view with a close button") {
+            list.exists && close.isHittable
+        }
+        for label in ["连接状态", "当前通道", "固件 flags", "3FD 设位计数", "3FD 清位计数",
+                      "保存指令拦截", "D1 固件调试帧", "0x370 EPAS 数据"] {
+            try reveal(list.staticTexts[label], in: list)
+        }
+        capture("diagnostics-large-details")
+        close.tap()
+        try require("Closing details returns to the fixed overview without opening logs") {
+            !list.exists && details.isHittable && (disclosure.value as? String)?.contains("已收起") == true
+        }
+    }
+
+    private func launch(category: String, name: String) {
         variant = name
         app.launchArguments = [
             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
@@ -54,6 +85,10 @@ final class FirmwarePopupUITests: XCTestCase {
         app.launch()
         let systemAlert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
         if systemAlert.waitForExistence(timeout: 3) { _ = dismissBluetoothPermission(systemAlert) }
+    }
+
+    private func runFirmwareFlow(category: String, name: String) throws {
+        launch(category: category, name: name)
 
         // The app launches on the connection page; navigate using its real dock button.
         let firmwareTab = app.buttons["固件"]
@@ -237,7 +272,7 @@ final class FirmwarePopupUITests: XCTestCase {
         XCTAssertFalse(app.buttons["日志"].exists, "The old dock label is retired")
         diagnosticsTab.tap()
 
-        let diagnostics = app.scrollViews["diagnostics.list"]
+        let diagnostics = app.descendants(matching: .any).matching(identifier: "diagnostics.card").firstMatch
         let heading = diagnostics.staticTexts["诊断与通信"]
         let disclosure = app.buttons["log.disclosure"]
         let panel = app.descendants(matching: .any).matching(identifier: "log.panel").firstMatch
@@ -254,22 +289,31 @@ final class FirmwarePopupUITests: XCTestCase {
         XCTAssertFalse(app.buttons["diagnostics.drawer"].exists, "Diagnostics is a card, not a disclosure")
         XCTAssertTrue((disclosure.value as? String)?.contains("关键事件") == true)
 
-        let entryBeforeScroll = disclosure.frame
-        for label in ["盒子回报", "固件 flags", "3FD 设位计数", "3FD 清位计数", "App 本地记录",
-                      "保存指令被 App 拦截", "扩展诊断", "D1 固件调试帧", "0x370 EPAS 数据"] {
-            try reveal(diagnostics.staticTexts[label], in: diagnostics)
+        XCTAssertEqual(app.scrollViews.count, 0, "The closed diagnostic page must have no scroll surface")
+        let entryBeforeOpen = disclosure.frame
+        for label in ["连接状态", "状态同步", "通信通道", "盒子回报", "固件 flags", "3FD 设位", "3FD 清位",
+                      "App 本地记录", "保存指令拦截", "扩展诊断", "D1 · 0x370 EPAS"] {
+            let field = diagnostics.staticTexts[label]
+            XCTAssertTrue(field.exists && field.isHittable && field.frame.maxY <= entryBeforeOpen.minY + 1,
+                          "Diagnostic field is visible without scrolling: \(label)")
         }
         XCTAssertTrue(diagnostics.staticTexts.matching(identifier: "未读取").firstMatch.exists,
                       "Unread extension data must be explicit")
-        try reveal(diagnostics.staticTexts["通信通道"], in: diagnostics)
-        XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1,
-                       "Scrolling diagnostics must not move the bottom log trigger")
-        XCTAssertFalse(diagnostics.staticTexts["最后命中层级 b40-42"].exists,
-                       "The unread extension offset must not be presented as a valid metric")
-        XCTAssertFalse(diagnostics.staticTexts["0x370 EPAS 侦察"].exists,
-                       "The UI must not claim that EPAS telemetry is implemented")
-        try reveal(heading, in: diagnostics)
+        XCTAssertFalse(diagnostics.staticTexts["最后命中层级 b40-42"].exists)
+        XCTAssertFalse(diagnostics.staticTexts["0x370 EPAS 侦察"].exists)
         let headingBeforeOpen = heading.frame
+        let bottomField = diagnostics.staticTexts["D1 · 0x370 EPAS"]
+        let fieldBeforeDrag = bottomField.frame
+        let lower = diagnostics.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+        let upper = diagnostics.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.24))
+        lower.press(forDuration: 0.05, thenDragTo: upper)
+        XCTAssertEqual(heading.frame.minY, headingBeforeOpen.minY, accuracy: 1,
+                       "An upward drag leaves the diagnostics card stationary")
+        XCTAssertEqual(bottomField.frame.minY, fieldBeforeDrag.minY, accuracy: 1)
+        upper.press(forDuration: 0.05, thenDragTo: lower)
+        XCTAssertEqual(heading.frame.minY, headingBeforeOpen.minY, accuracy: 1,
+                       "A downward drag leaves the diagnostics card stationary")
+        XCTAssertEqual(disclosure.frame.minY, entryBeforeOpen.minY, accuracy: 1)
         capture("log-collapsed")
 
         disclosure.tap()
@@ -279,7 +323,7 @@ final class FirmwarePopupUITests: XCTestCase {
                 && export.exists && export.isHittable && copy.exists && copy.isHittable
                 && self.app.buttons["固件"].isHittable
         }
-        XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1)
+        XCTAssertEqual(disclosure.frame.minY, entryBeforeOpen.minY, accuracy: 1)
         XCTAssertLessThan(mode.frame.minY, disclosure.frame.minY, "The log timeline opens above its trigger")
         XCTAssertLessThanOrEqual(copy.frame.maxY, disclosure.frame.minY + 1,
                                  "The panel must not overlap its trigger or the dock")
@@ -350,7 +394,7 @@ final class FirmwarePopupUITests: XCTestCase {
         }
         XCTAssertEqual(heading.frame.minY, headingBeforeOpen.minY, accuracy: 1,
                        "Opening and closing logs must not reposition the diagnostics card")
-        XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1)
+        XCTAssertEqual(disclosure.frame.minY, entryBeforeOpen.minY, accuracy: 1)
 
         disclosure.tap()
         try require("Logs reopen without stale copy feedback") {
