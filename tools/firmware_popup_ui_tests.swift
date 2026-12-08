@@ -263,6 +263,14 @@ final class FirmwarePopupUITests: XCTestCase {
         }
 
         let entryBeforeScroll = disclosure.frame
+        if variant == "default" {
+            let note = app.staticTexts["计数来自盒子状态页；它们用于观察回读结果，不代表车辆功能已经通过实车验证。"]
+            let nextGroup = app.staticTexts["App 本地记录"]
+            try require("Tight diagnostic group boundary is visible") { note.isHittable && nextGroup.isHittable }
+            let groupGap = nextGroup.frame.minY - note.frame.maxY
+            XCTAssertGreaterThanOrEqual(groupGap, 10)
+            XCTAssertLessThanOrEqual(groupGap, 18, "Adjacent groups must not stretch apart to fill the viewport")
+        }
         let labels = ["盒子回报", "固件 flags", "3FD 设位计数", "3FD 清位计数", "App 本地记录",
                       "保存指令被 App 拦截", "扩展诊断", "D1 固件调试帧", "0x370 EPAS 数据",
                       "通信通道", "144/0 隐道分页", "v5 / 0x82 分页"]
@@ -321,6 +329,11 @@ final class FirmwarePopupUITests: XCTestCase {
                 && self.app.buttons["固件"].isHittable
         }
         XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1)
+        XCTAssertEqual(disclosure.frame.height, entryBeforeScroll.height, accuracy: 1,
+                       "Expanding the logs must not move or resize the taller trigger")
+        if variant == "default" {
+            XCTAssertGreaterThanOrEqual(panel.frame.height, 400, "Use more of the available page to show logs")
+        }
         XCTAssertLessThan(mode.frame.minY, disclosure.frame.minY, "The log timeline opens above its trigger")
         XCTAssertLessThanOrEqual(copy.frame.maxY, disclosure.frame.minY + 1,
                                  "The panel must not overlap its trigger or the dock")
@@ -335,6 +348,9 @@ final class FirmwarePopupUITests: XCTestCase {
         XCTAssertTrue(scaleX.isFinite && scaleX >= 1)
         XCTAssertTrue(scaleY.isFinite && scaleY >= 1)
         XCTAssertEqual(scaleX, scaleY, accuracy: 0.000001)
+        XCTAssertGreaterThanOrEqual(entryBeforeScroll.height * scaleY, 56 * scaleY - 1 - 0.000001,
+                                    "Collapsed log trigger must be at least 56 pt; allow 1px AX error")
+        XCTAssertGreaterThanOrEqual(disclosure.frame.height * scaleY, 56 * scaleY - 1 - 0.000001)
         for control in [disclosure, export, copy] {
             XCTAssertGreaterThanOrEqual(control.frame.height * scaleY, 44 * scaleY - 1 - 0.000001,
                                         "Log controls preserve 44pt; AX tolerance is at most 1px")
@@ -537,6 +553,7 @@ final class FirmwarePopupUITests: XCTestCase {
     private func open(_ key: String, suffix: String = "open") throws {
         let entry = trigger(key)
         try reveal(entry, in: app.scrollViews.firstMatch)
+        let entryBeforeOpening = entry.frame
         entry.tap()
         let panel = popup(key)
         let closeButton = app.buttons["firmware.popup.close.\(key)"]
@@ -550,6 +567,9 @@ final class FirmwarePopupUITests: XCTestCase {
                 && visibleEntry.frame.height > 0 && panel.frame.height >= 76
                 && visibleEntry.frame.maxY <= panel.frame.minY + 2
         }
+        let liveEntry = trigger(key)
+        XCTAssertEqual(liveEntry.frame.minY, entryBeforeOpening.minY, accuracy: 1,
+                       "The animated drawer must not move its trigger")
         let window = app.windows.firstMatch.frame
         let bounds = panel.frame
         XCTAssertGreaterThanOrEqual(bounds.minX, window.minX - 1)

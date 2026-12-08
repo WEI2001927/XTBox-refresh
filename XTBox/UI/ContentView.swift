@@ -54,7 +54,9 @@ private enum AppLayout {
     static let pageInset: CGFloat = 16
     static let cardInset: CGFloat = 16
     static let minimumHitSize: CGFloat = 44
-    static let diagnosticGap: CGFloat = 8
+    static let diagnosticGap: CGFloat = 6
+    static let diagnosticFieldCount: CGFloat = 11
+    static let logDisclosureMinHeight: CGFloat = 56
     static let firmwareListHeight: CGFloat = 288
 }
 
@@ -105,18 +107,20 @@ struct Card<Content: View>: View {
     let badge: String?
     /// true 时这张卡吃满页面剩下的高度（内部自己开小窗口滚）
     var fillsHeight: Bool = false
+    private let spacing: CGFloat
     private let content: () -> Content
 
-    init(title: String, badge: String? = nil,
-         fillsHeight: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+    init(title: String, badge: String? = nil, fillsHeight: Bool = false,
+         spacing: CGFloat = 10, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.badge = badge
         self.fillsHeight = fillsHeight
+        self.spacing = spacing
         self.content = content
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: spacing) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
                     .appFont(16, weight: .semibold)
@@ -349,7 +353,7 @@ struct ContentView: View {
     @State private var showImportError = false
     @State private var importErrorMessage = ""
     @State private var shareURL: URL?
-    private enum FirmwarePopup: Hashable {
+    private enum FirmwarePopup: Hashable, CaseIterable {
         case selection, preflight, options
 
         var title: String {
@@ -459,7 +463,7 @@ struct ContentView: View {
         }
         .onChange(of: engine.selectedFirmware) { fw in
             flashAgree = false
-            fwPopup = nil
+            closeFwPopup()
             if let fw { cachePreflight(fw) }
         }
         // 用「导入模式」的选择器：选中即复制进沙盒，不依赖就地打开
@@ -1033,40 +1037,57 @@ struct ContentView: View {
                     }
             }
         }
-        // 放在 Card 的裁剪之外；下边界停在常显提醒上方。
+        // 抽屉覆盖正文但不参与排版；滑动和淡入淡出都发生在各自裁剪区域里。
         .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
             GeometryReader { geometry in
-                if let popup = activePopup,
-                   let trigger = anchors[.trigger(popup)],
-                   let viewport = anchors[.viewport],
-                   let reminder = anchors[.reminder] {
-                    let triggerBounds = geometry[trigger]
-                    let viewportBounds = geometry[viewport]
-                    let top = triggerBounds.maxY + 6
-                    let availableHeight = max(0, geometry[reminder].minY - 10 - top)
-                    // 入口与操作区均保持原位，浮层只使用提醒上方的可用空间。
-                    if (popup == .selection || triggerBounds.minY >= viewportBounds.minY - 1),
-                       availableHeight >= 76 {
-                        fwPopupPanel(popup) {
-                            switch popup {
-                            case .selection: fwSelectionContent
-                            case .preflight: fwPreflightDetails
-                            case .options: fwOptionsDetails
+                ZStack(alignment: .topLeading) {
+                    ForEach(FirmwarePopup.allCases, id: \.self) { popup in
+                        if let trigger = anchors[.trigger(popup)],
+                           let viewport = anchors[.viewport],
+                           let reminder = anchors[.reminder] {
+                            let triggerBounds = geometry[trigger]
+                            let top = triggerBounds.maxY + 6
+                            let availableHeight = max(0, geometry[reminder].minY - 10 - top)
+                            let width = max(0, geometry.size.width - AppLayout.cardInset * 2)
+                            if width > 0 && availableHeight >= 76 &&
+                                (popup == .selection || triggerBounds.minY >= geometry[viewport].minY - 1) {
+                                // 固件与预检按内容高度收缩；刷写参数保留原来的高度上限。
+                                let height = popup == .options
+                                    ? min(AppLayout.firmwareListHeight, availableHeight) : availableHeight
+                                fwPopupStage(popup, isOpen: activePopup == popup, width: width, height: height)
+                                    .offset(x: AppLayout.cardInset, y: top)
+                                    .zIndex(activePopup == popup ? 1 : 0)
                             }
                         }
-                        .id(popup)
-                        .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2))
-                        // 固件与预检按实测内容收缩，长内容最多展开到常显提醒上方。
-                        // 参数面板沿用原来的紧凑上限。
-                        .frame(maxHeight: popup == .options
-                               ? min(AppLayout.firmwareListHeight, availableHeight)
-                               : availableHeight,
-                               alignment: .top)
-                        .offset(x: AppLayout.cardInset, y: top)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
+    }
+
+    private func fwPopupStage(_ popup: FirmwarePopup, isOpen: Bool,
+                              width: CGFloat, height: CGFloat) -> some View {
+        // 容器持续保留，关闭时只移除面板；进出过渡不会穿过入口或常显提醒。
+        ZStack(alignment: .top) {
+            if isOpen {
+                fwPopupPanel(popup) {
+                    switch popup {
+                    case .selection: fwSelectionContent
+                    case .preflight: fwPreflightDetails
+                    case .options: fwOptionsDetails
+                    }
+                }
+                .frame(maxHeight: height, alignment: .top)
+                .transition(drawerTransition)
+                .zIndex(1)
+            }
+        }
+        .frame(width: width, height: height, alignment: .top)
+        .clipped()
+        .contentShape(Rectangle())
+        .allowsHitTesting(isOpen)
+        .accessibilityHidden(!isOpen)
     }
 
     /// 预检到开始刷写固定排布；抽屉覆盖正文，不添加滚动余量或移动入口。
@@ -1092,16 +1113,25 @@ struct ContentView: View {
         }
     }
 
+    private var drawerAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.20)
+    }
+
+    private var drawerTransition: AnyTransition {
+        reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity)
+    }
+
     private func toggleFwPopup(_ popup: FirmwarePopup) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-            fwPopup = fwPopup == popup ? nil : popup
+        if fwPopup == popup {
+            closeFwPopup()
+        } else {
+            withAnimation(drawerAnimation) { fwPopup = popup }
         }
     }
 
     private func closeFwPopup() {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-            fwPopup = nil
-        }
+        guard fwPopup != nil else { return }
+        withAnimation(drawerAnimation) { fwPopup = nil }
     }
 
     /// 一行显示当前固件与预检结论，点按打开选择固件弹窗。
@@ -1466,7 +1496,6 @@ struct ContentView: View {
         .accessibilityIdentifier("firmware.popup.\(popup)")
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { closeFwPopup() }
-        .transition(.opacity)
     }
 
     private var fwSelectionContent: some View {
@@ -1663,12 +1692,12 @@ struct ContentView: View {
                         logPanel
                             .frame(height: logPanelHeight(in: viewport.size.height))
                             .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: -4)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .transition(drawerTransition)
                             .zIndex(1)
                     }
                 }
                 .background(alignment: .top) {
-                    // 用同宽、自然高度的诊断卡测量；拉开的组距不参与测量。
+                    // 用同宽、自然高度的诊断卡测量；额外分给字段的行高不参与测量。
                     diagnosticsCard()
                         .fixedSize(horizontal: false, vertical: true)
                         .hidden()
@@ -1687,9 +1716,9 @@ struct ContentView: View {
     @ViewBuilder
     private func diagnosticsContent(availableHeight: CGFloat) -> some View {
         if diagnosticContentHeight > 0 && diagnosticContentHeight <= availableHeight {
-            // 四组之间有三条分隔线、六处间距。余量分到组之间，不堆到末行下面。
-            let extraPerGap = (availableHeight - diagnosticContentHeight) / 6
-            diagnosticsCard(groupSpacing: AppLayout.diagnosticGap + extraPerGap)
+            // 收紧组距，剩余高度分给 11 条字段，不拉宽分组或在卡片底下占位。
+            let extraRowHeight = (availableHeight - diagnosticContentHeight) / AppLayout.diagnosticFieldCount
+            diagnosticsCard(extraRowHeight: extraRowHeight)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             // 小屏或大字溢出时，滚动整个诊断区，不在卡内套小滚动窗口。
@@ -1700,45 +1729,45 @@ struct ContentView: View {
         }
     }
 
-    private func diagnosticsCard(groupSpacing: CGFloat = AppLayout.diagnosticGap) -> some View {
-        Card(title: "诊断与通信") {
+    private func diagnosticsCard(extraRowHeight: CGFloat = 0) -> some View {
+        Card(title: "诊断与通信", spacing: AppLayout.diagnosticGap) {
             Text("只显示已经读到的数据；“未读取”不代表设备异常。")
                 .appFont(12)
                 .foregroundStyle(Theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: groupSpacing) {
+            VStack(alignment: .leading, spacing: AppLayout.diagnosticGap) {
                 VStack(alignment: .leading, spacing: AppLayout.diagnosticGap) {
                     diagnosticGroupTitle("盒子回报")
-                    diagnosticRow("连接状态", ble.state.text)
-                    diagnosticRow("状态同步", engine.status == nil ? "未同步" : "已同步")
-                    diagnosticRow("读取通道", diagnosticChannelText)
-                    diagnosticRow("固件 flags", engine.status == nil ? "未读取" : String(format: "0x%02X", engine.flags))
-                    diagnosticRow("3FD 设位计数", engine.status.map { "\($0.inj3fdSet)" } ?? "未读取")
-                    diagnosticRow("3FD 清位计数", engine.status.map { "\($0.inj3fdClear)" } ?? "未读取")
+                    diagnosticRow("连接状态", ble.state.text, extraRowHeight: extraRowHeight)
+                    diagnosticRow("状态同步", engine.status == nil ? "未同步" : "已同步", extraRowHeight: extraRowHeight)
+                    diagnosticRow("读取通道", diagnosticChannelText, extraRowHeight: extraRowHeight)
+                    diagnosticRow("固件 flags", engine.status == nil ? "未读取" : String(format: "0x%02X", engine.flags), extraRowHeight: extraRowHeight)
+                    diagnosticRow("3FD 设位计数", engine.status.map { "\($0.inj3fdSet)" } ?? "未读取", extraRowHeight: extraRowHeight)
+                    diagnosticRow("3FD 清位计数", engine.status.map { "\($0.inj3fdClear)" } ?? "未读取", extraRowHeight: extraRowHeight)
                     diagnosticNote("计数来自盒子状态页；它们用于观察回读结果，不代表车辆功能已经通过实车验证。")
                 }
 
                 Divider().overlay(Theme.line)
                 VStack(alignment: .leading, spacing: AppLayout.diagnosticGap) {
                     diagnosticGroupTitle("App 本地记录")
-                    diagnosticRow("保存指令被 App 拦截", "\(engine.dangerBlocked) 次")
+                    diagnosticRow("保存指令被 App 拦截", "\(engine.dangerBlocked) 次", extraRowHeight: extraRowHeight)
                     diagnosticNote("这是本机 App 的门禁计数，不是盒子上报的诊断数据。")
                 }
 
                 Divider().overlay(Theme.line)
                 VStack(alignment: .leading, spacing: AppLayout.diagnosticGap) {
                     diagnosticGroupTitle("扩展诊断")
-                    diagnosticRow("D1 固件调试帧", "未读取")
-                    diagnosticRow("0x370 EPAS 数据", "未读取")
+                    diagnosticRow("D1 固件调试帧", "未读取", extraRowHeight: extraRowHeight)
+                    diagnosticRow("0x370 EPAS 数据", "未读取", extraRowHeight: extraRowHeight)
                     diagnosticNote("当前版本没有接入刷写台镜像站的 D1 主动上报或第 5 页 EPAS 侦察读取；这里不会用 0 代替未知。")
                 }
 
                 Divider().overlay(Theme.line)
                 VStack(alignment: .leading, spacing: AppLayout.diagnosticGap) {
                     diagnosticGroupTitle("通信通道")
-                    diagnosticRow("144/0 隐道分页", engine.channel == .covert ? "当前通道" : "未使用")
-                    diagnosticRow("v5 / 0x82 分页", engine.channel == .v5 ? "当前通道" : "未使用")
+                    diagnosticRow("144/0 隐道分页", engine.channel == .covert ? "当前通道" : "未使用", extraRowHeight: extraRowHeight)
+                    diagnosticRow("v5 / 0x82 分页", engine.channel == .v5 ? "当前通道" : "未使用", extraRowHeight: extraRowHeight, isLast: true)
                 }
             }
         }
@@ -1747,9 +1776,7 @@ struct ContentView: View {
     private var logDisclosure: some View {
         Button {
             if logPanelOpen { hasCopiedLog = false } else { followLog = true }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) {
-                logPanelOpen.toggle()
-            }
+            withAnimation(drawerAnimation) { logPanelOpen.toggle() }
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1771,7 +1798,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, AppLayout.cardInset)
             .padding(.vertical, 7)
-            .frame(minHeight: AppLayout.minimumHitSize)
+            .frame(minHeight: AppLayout.logDisclosureMinHeight)
             .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.lineSoft, lineWidth: 1))
             .contentShape(Rectangle())
@@ -1786,8 +1813,8 @@ struct ContentView: View {
 
     private func logPanelHeight(in availableHeight: CGFloat) -> CGFloat {
         let largeText = logDynamicTypeSize.isAccessibilitySize
-        let fraction: CGFloat = largeText ? 0.83 : 0.56
-        let preferredMinimum: CGFloat = largeText ? 420 : 300
+        let fraction: CGFloat = largeText ? 0.88 : 0.72
+        let preferredMinimum: CGFloat = largeText ? 440 : 360
         return min(max(0, availableHeight - 8), max(preferredMinimum, availableHeight * fraction))
     }
 
@@ -1881,24 +1908,29 @@ struct ContentView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    @ViewBuilder
-    private func diagnosticRow(_ label: String, _ value: String) -> some View {
-        if logDynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(label)
-                    .appFont(12)
-                    .foregroundStyle(Theme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(value)
-                    .appFont(13, design: .monospaced)
-                    .foregroundStyle(Theme.textBody)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+    private func diagnosticRow(_ label: String, _ value: String,
+                               extraRowHeight: CGFloat, isLast: Bool = false) -> some View {
+        Group {
+            if logDynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label)
+                        .appFont(12)
+                        .foregroundStyle(Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(value)
+                        .appFont(13, design: .monospaced)
+                        .foregroundStyle(Theme.textBody)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                row(label, value)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            row(label, value)
         }
+        // 末行的额外行高放在文字上方；卡底仍只留既有内边距。
+        .padding(.top, isLast ? extraRowHeight : extraRowHeight / 2)
+        .padding(.bottom, isLast ? 0 : extraRowHeight / 2)
     }
 
     private func diagnosticNote(_ text: String) -> some View {
@@ -2150,7 +2182,7 @@ struct ContentView: View {
         }
         let fw = XTBoxEngine.firmware(fromFile: url, data: data)
         engine.selectedFirmware = fw
-        fwPopup = nil
+        closeFwPopup()
         ble.log("已选择本地固件：\(url.lastPathComponent) · \(fw.size) 字节")
         ble.log("  CRC \(fw.crcHex) · md5t \(fw.md5t)")
     }
