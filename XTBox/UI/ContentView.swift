@@ -1079,7 +1079,7 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxHeight: height, alignment: .top)
-                .transition(drawerTransition)
+                .transition(drawerTransition(from: .top))
                 .zIndex(1)
             }
         }
@@ -1117,8 +1117,8 @@ struct ContentView: View {
         reduceMotion ? nil : .easeInOut(duration: 0.20)
     }
 
-    private var drawerTransition: AnyTransition {
-        reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity)
+    private func drawerTransition(from edge: Edge) -> AnyTransition {
+        reduceMotion ? .identity : .move(edge: edge).combined(with: .opacity)
     }
 
     private func toggleFwPopup(_ popup: FirmwarePopup) {
@@ -1692,7 +1692,7 @@ struct ContentView: View {
                         logPanel
                             .frame(height: logPanelHeight(in: viewport.size.height))
                             .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: -4)
-                            .transition(drawerTransition)
+                            .transition(drawerTransition(from: .bottom))
                             .zIndex(1)
                     }
                 }
