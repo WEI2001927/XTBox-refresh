@@ -233,6 +233,29 @@ final class FirmwarePopupUITests: XCTestCase {
         let logTab = app.buttons["日志"]
         try require("Log dock button remains reachable") { logTab.exists && logTab.isHittable }
         logTab.tap()
+        let diagnostics = app.buttons["diagnostics.drawer"]
+        try require("Diagnostics drawer is reachable") { diagnostics.exists && diagnostics.isHittable }
+        diagnostics.tap()
+        try require("Diagnostics groups explain their data sources") {
+            app.staticTexts["盒子回报"].exists
+                && app.staticTexts["App 本地记录"].exists
+                && app.staticTexts["扩展诊断"].exists
+                && app.staticTexts["通信通道"].exists
+        }
+        for label in ["固件 flags", "3FD 设位计数", "3FD 清位计数",
+                      "保存指令被 App 拦截", "D1 固件调试帧", "0x370 EPAS 数据"] {
+            XCTAssertTrue(app.staticTexts[label].exists, "New diagnostics label must be visible: \(label)")
+        }
+        XCTAssertTrue(app.staticTexts["未读取"].exists, "Unread extension data must be explicit")
+        XCTAssertFalse(app.staticTexts["最后命中层级 b40-42"].exists,
+                       "The unread extension offset must not be presented as a valid metric")
+        XCTAssertFalse(app.staticTexts["0x370 EPAS 侦察"].exists,
+                       "The UI must not claim that EPAS telemetry is implemented")
+        XCTAssertGreaterThanOrEqual(diagnostics.frame.height, 44,
+                                    "Diagnostics disclosure keeps a 44pt hit target")
+        diagnostics.tap()
+        try require("Diagnostics drawer can close") { !app.staticTexts["盒子回报"].exists }
+
         let mode = app.segmentedControls["log.mode"]
         let summary = app.scrollViews["log.summary.list"]
         let detail = app.scrollViews["log.detail.list"]

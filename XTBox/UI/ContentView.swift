@@ -2,7 +2,7 @@
 //  ContentView.swift
 //  小特盒子2.0
 //
-//  UI：连接 / 功能开关 / 设备调试日志 / 0x370 EPAS 侦察 / 选择固件 / 刷写
+//  UI：连接 / 功能开关 / 诊断与通信 / 选择固件 / 刷写
 //  配色与文案对齐官方静态站的 style.css 与 index.html
 //
 
@@ -193,6 +193,7 @@ struct DrawerCard<Content: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("diagnostics.drawer")
             .accessibilityValue(isOpen ? "已展开" : "已收起")
             .accessibilityHint("点按展开或收起设备诊断")
 
@@ -1705,28 +1706,43 @@ struct ContentView: View {
     private var logSection: some View {
         GeometryReader { geometry in
             VStack(spacing: 12) {
-                DrawerCard(title: "设备诊断", badge: diagnosticsOpen ? "收起" : "点开查看",
+                DrawerCard(title: "诊断与通信", badge: diagnosticsOpen ? "收起" : "点开查看",
                            isOpen: $diagnosticsOpen) {
                     ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("设备调试日志")
-                                .appFont(13, weight: .semibold)
-                                .foregroundStyle(Theme.accent2)
-                            row("固件读到的 flags", ble.state == .ready ? String(format: "0x%02X", engine.flags) : "—")
-                            row("0x3FD 钩子命中次数", engine.status.map { "\($0.inj3fd)" } ?? "—")
-                            row("最后命中层级 b40-42", engine.status.map { "\($0.cnt331)" } ?? "—")
-                            row("危险帧累计拦截", "\(engine.dangerBlocked)")
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("只显示已经读到的数据；“未读取”不代表设备异常。")
+                                .appFont(12)
+                                .foregroundStyle(Theme.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            diagnosticGroupTitle("盒子回报")
+                            row("连接状态", ble.state.text)
+                            row("状态同步", engine.status == nil ? "未同步" : "已同步")
+                            row("读取通道", diagnosticChannelText)
+                            row("固件 flags", engine.status == nil ? "未读取" : String(format: "0x%02X", engine.flags))
+                            row("3FD 设位计数", engine.status.map { "\($0.inj3fdSet)" } ?? "未读取")
+                            row("3FD 清位计数", engine.status.map { "\($0.inj3fdClear)" } ?? "未读取")
+                            diagnosticNote("计数来自盒子状态页；它们用于观察回读结果，不代表车辆功能已经通过实车验证。")
+
                             Divider().overlay(Theme.line)
-                            Text("0x370 EPAS 侦察")
-                                .appFont(13, weight: .semibold)
-                                .foregroundStyle(Theme.accent2)
-                            row("改造固件（隐道）", engine.support == .covert || engine.support == .v5 ? "可用" : "—")
-                            row("144/0 隐道分页", engine.channel == .covert ? "当前通道" : "待尝试")
-                            row("v5 探针/分页", engine.channel == .v5 ? "当前通道" : "待尝试")
+                            diagnosticGroupTitle("App 本地记录")
+                            row("保存指令被 App 拦截", "\(engine.dangerBlocked) 次")
+                            diagnosticNote("这是本机 App 的门禁计数，不是盒子上报的诊断数据。")
+
+                            Divider().overlay(Theme.line)
+                            diagnosticGroupTitle("扩展诊断")
+                            row("D1 固件调试帧", "未读取")
+                            row("0x370 EPAS 数据", "未读取")
+                            diagnosticNote("当前版本没有接入刷写台镜像站的 D1 主动上报或第 5 页 EPAS 侦察读取；这里不会用 0 代替未知。")
+
+                            Divider().overlay(Theme.line)
+                            diagnosticGroupTitle("通信通道")
+                            row("144/0 隐道分页", engine.channel == .covert ? "当前通道" : "未使用")
+                            row("v5 / 0x82 分页", engine.channel == .v5 ? "当前通道" : "未使用")
                         }
                         .padding(.bottom, 4)
                     }
-                    .frame(height: min(240, geometry.size.height * 0.35))
+                    .frame(height: min(330, geometry.size.height * 0.46))
                 }
 
                 Card(title: "日志", badge: logCountText, fillsHeight: true) {
@@ -1772,6 +1788,30 @@ struct ContentView: View {
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         }
         .onDisappear { hasCopiedLog = false }
+    }
+
+    private var diagnosticChannelText: String {
+        guard ble.state == .ready else { return "未连接" }
+        switch engine.channel {
+        case .v5: return "v5 / 0x82"
+        case .covert: return "144/0"
+        case .none: return engine.isReading ? engine.readStage : "未确认"
+        }
+    }
+
+    private func diagnosticGroupTitle(_ title: String) -> some View {
+        Text(title)
+            .appFont(13, weight: .semibold)
+            .foregroundStyle(Theme.accent2)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func diagnosticNote(_ text: String) -> some View {
+        Text(text)
+            .appFont(12)
+            .foregroundStyle(Theme.dim)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
 
     private var logCountText: String {

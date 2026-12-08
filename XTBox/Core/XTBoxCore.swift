@@ -289,8 +289,8 @@ enum XTSwitch {
         let cnt293Can2: UInt32
         let cnt3fdCan1: UInt32
         let bigEndian: Bool
-        let cnt331Raw: UInt8
-        let cnt331: Int
+        let cnt331Raw: UInt8?
+        let cnt331: Int?
         let diagPatched: Bool
     }
 
@@ -439,7 +439,7 @@ enum XTSwitch {
                 | UInt32(img[o + 1]) << 8 | UInt32(img[o])
         }
 
-        let cnt331Raw = img.count > 48 ? img[48] : 0
+        let cnt331Raw: UInt8? = img.count > XTO.swImageLen ? img[48] : nil
         let diagPatched = (img[5] & 0x08) != 0
 
         return Status(flags: img[4],
@@ -457,7 +457,7 @@ enum XTSwitch {
                       cnt3fdCan1: u32(44),
                       bigEndian: big,
                       cnt331Raw: cnt331Raw,
-                      cnt331: Int(cnt331Raw),
+                      cnt331: cnt331Raw.map(Int.init),
                       diagPatched: diagPatched)
     }
 
