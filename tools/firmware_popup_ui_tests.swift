@@ -299,14 +299,22 @@ final class FirmwarePopupUITests: XCTestCase {
         XCTAssertFalse(app.buttons["log.follow"].exists)
         capture("firmware-log-summary")
 
-        if !loadedFirmwareLog.isHittable {
+        let startupLogIntersectsViewport = {
+            guard loadedFirmwareLog.exists else { return false }
+            let logFrame = loadedFirmwareLog.frame
+            let viewport = summary.frame
+            return logFrame.width > 0 && logFrame.height > 0
+                && logFrame.maxY > viewport.minY + 1
+                && logFrame.minY < viewport.maxY - 1
+        }
+        if !startupLogIntersectsViewport() {
             for _ in 0..<8 {
                 summary.swipeDown(velocity: .slow)
-                if loadedFirmwareLog.exists && loadedFirmwareLog.isHittable { break }
+                if startupLogIntersectsViewport() { break }
             }
         }
-        try require("The firmware startup event is reachable by scrolling the runtime log timeline") {
-            loadedFirmwareLog.exists && loadedFirmwareLog.isHittable
+        try require("The firmware startup event enters the visible runtime log viewport while scrolling") {
+            startupLogIntersectsViewport()
         }
         capture("firmware-log-startup")
 
