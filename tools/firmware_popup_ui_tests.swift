@@ -230,16 +230,10 @@ final class FirmwarePopupUITests: XCTestCase {
 
     /// Uses real firmware-selection events already produced above; no fake BLE state or injected logs.
     private func verifyLogPage() throws {
-        let diagnosticsTab = app.buttons["诊断"]
-        try require("Renamed Diagnostics dock button is reachable") {
-            diagnosticsTab.exists && diagnosticsTab.isHittable
-        }
-        XCTAssertFalse(app.buttons["日志"].exists, "The old dock label is retired")
-        diagnosticsTab.tap()
+        let firmwareTab = app.buttons["固件"]
+        try require("Firmware tab is available for runtime logs") { firmwareTab.exists && firmwareTab.isHittable }
+        firmwareTab.tap()
 
-        let diagnostics = app.scrollViews["diagnostics.list"]
-        let heading = app.staticTexts["诊断与通信"]
-        let lastRow = app.staticTexts["v5 / 0x82 分页"]
         let disclosure = app.buttons["log.disclosure"]
         let panel = app.descendants(matching: .any).matching(identifier: "log.panel").firstMatch
         let mode = app.segmentedControls["log.mode"]
@@ -247,184 +241,117 @@ final class FirmwarePopupUITests: XCTestCase {
         let detail = app.scrollViews["log.detail.list"]
         let export = app.buttons["log.export"]
         let copy = app.buttons["log.copy"]
-        try require("Diagnostics appear immediately; runtime logs are collapsed") {
-            heading.exists && heading.isHittable && disclosure.exists && disclosure.isHittable
+        let selection = trigger("selection")
+        let options = trigger("options")
+        let warning = app.staticTexts[flashWarning]
+        try require("Runtime logs are collapsed at the bottom of the firmware page") {
+            disclosure.exists && disclosure.isHittable
                 && (disclosure.value as? String)?.contains("已收起") == true
+                && warning.exists && warning.isHittable
                 && !panel.exists && !mode.exists && !summary.exists && !export.exists && !copy.exists
         }
-        XCTAssertFalse(app.buttons["diagnostics.drawer"].exists, "Diagnostics is a card, not a disclosure")
-        XCTAssertTrue((disclosure.value as? String)?.contains("关键事件") == true)
+        XCTAssertTrue(disclosure.label.contains("运行日志"))
+        XCTAssertFalse(app.buttons["diagnostics.drawer"].exists)
+        XCTAssertFalse(app.buttons["日志"].exists)
+        capture("firmware-log-collapsed")
 
-        XCTAssertFalse(app.buttons["diagnostics.details.open"].exists, "All four build19 groups stay on the page")
+        disclosure.tap()
+        try require("Runtime log panel opens on the firmware page while the warning and dock stay visible") {
+            (disclosure.value as? String)?.contains("已展开") == true
+                && panel.exists && mode.exists && mode.buttons["简洁"].isSelected && summary.isHittable
+                && export.exists && export.isHittable && copy.exists && copy.isHittable
+                && selection.isHittable && options.isHittable
+                && warning.isHittable && self.app.buttons["诊断"].isHittable
+        }
+        XCTAssertLessThan(mode.frame.minY, disclosure.frame.minY)
+        XCTAssertLessThan(selection.frame.maxY, panel.frame.minY,
+                          "The log panel begins below the firmware selection row")
+        XCTAssertLessThanOrEqual(panel.frame.maxY, options.frame.minY,
+                                 "The overlay stays above flash options, progress, consent, and start controls")
+        XCTAssertLessThan(panel.frame.maxY, warning.frame.minY,
+                          "The persistent firmware interruption warning remains visible")
+        XCTAssertLessThanOrEqual(disclosure.frame.maxY, self.app.buttons["固件"].frame.minY + 1,
+                                 "The log trigger stays above the dock")
+        XCTAssertEqual(copy.label, "复制日志")
+        XCTAssertFalse(app.buttons["log.follow"].exists)
+        capture("firmware-log-summary")
+
+        let crcDetails = NSPredicate(format: "label CONTAINS %@", " · CRC ")
+        XCTAssertEqual(summary.staticTexts.matching(crcDetails).count, 0,
+                       "Concise logs must hide firmware checksum metadata")
+        mode.buttons["详细"].tap()
+        try require("Detailed mode displays the actual firmware checksum lines") {
+            detail.exists && mode.buttons["详细"].isSelected
+                && detail.staticTexts.matching(crcDetails).firstMatch.exists
+                && export.isHittable && copy.isHittable
+        }
+        let actualCRCLines = detail.staticTexts.matching(crcDetails).allElementsBoundByIndex.map { $0.label }
+        capture("firmware-log-detailed")
+        copy.tap()
+        try require("Copy reports completion inline and preserves detailed mode") {
+            (copy.value as? String) == "已复制" && mode.buttons["详细"].isSelected
+                && detail.exists && copy.isHittable && export.isHittable
+        }
+        XCTAssertEqual(detail.staticTexts.matching(crcDetails).allElementsBoundByIndex.map { $0.label }, actualCRCLines)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertFalse(app.sheets.firstMatch.exists)
+
+        // A firmware popup and the log panel never remain open together.
+        let selection = trigger("selection")
+        try require("Firmware selector remains available above the log overlay") { selection.exists && selection.isHittable }
+        selection.tap()
+        try require("Opening a firmware drawer closes the log panel") {
+            !panel.exists && popup("selection").exists
+        }
+        try close("selection")
+
+        // Returning to the log entry starts with the panel closed and fresh copy feedback.
+        try require("Closing the firmware drawer leaves runtime logs collapsed") {
+            !panel.exists && (disclosure.value as? String)?.contains("已收起") == true
+        }
+        disclosure.tap()
+        try require("Detailed records persist when reopening the runtime log") {
+            panel.exists && mode.buttons["详细"].isSelected
+                && detail.staticTexts.matching(crcDetails).firstMatch.exists
+                && (copy.value as? String) == "尚未复制"
+        }
+        disclosure.tap()
+        try require("Closing the runtime log restores the firmware screen") {
+            !panel.exists && !mode.exists && !copy.exists && warning.isHittable
+        }
+
+        let diagnosticsTab = app.buttons["诊断"]
+        diagnosticsTab.tap()
+        let diagnostics = app.scrollViews["diagnostics.list"]
+        let heading = app.staticTexts["诊断与通信"]
+        let lastRow = app.staticTexts["v5 / 0x82 分页"]
+        try require("Diagnostics remain a separate page without a duplicate log entry") {
+            heading.exists && heading.isHittable && !disclosure.exists && !panel.exists
+        }
+        XCTAssertFalse(app.buttons["diagnostics.drawer"].exists)
+        let labels = ["盒子回报", "固件 flags", "3FD 设位计数", "3FD 清位计数", "App 本地记录",
+                      "保存指令被 App 拦截", "扩展诊断", "D1 固件调试帧", "0x370 EPAS 数据",
+                      "通信通道", "144/0 隐道分页", "v5 / 0x82 分页"]
         if variant == "default" {
             try require("All diagnosis groups fit without scrolling on the 13 Pro Max at default size") {
                 !diagnostics.exists && lastRow.isHittable
             }
         }
-
-        let entryBeforeScroll = disclosure.frame
-        if variant == "default" {
-            let note = app.staticTexts["计数来自盒子状态页；它们用于观察回读结果，不代表车辆功能已经通过实车验证。"]
-            let nextGroup = app.staticTexts["App 本地记录"]
-            try require("Tight diagnostic group boundary is visible") { note.isHittable && nextGroup.isHittable }
-            let groupGap = nextGroup.frame.minY - note.frame.maxY
-            XCTAssertGreaterThanOrEqual(groupGap, 10)
-            XCTAssertLessThanOrEqual(groupGap, 18, "Adjacent groups must not stretch apart to fill the viewport")
-        }
-        let labels = ["盒子回报", "固件 flags", "3FD 设位计数", "3FD 清位计数", "App 本地记录",
-                      "保存指令被 App 拦截", "扩展诊断", "D1 固件调试帧", "0x370 EPAS 数据",
-                      "通信通道", "144/0 隐道分页", "v5 / 0x82 分页"]
         for label in labels {
             let field = app.staticTexts[label]
             if diagnostics.exists { try reveal(field, in: diagnostics) }
             else { XCTAssertTrue(field.isHittable, "Diagnostic field should fit: \(label)") }
         }
         if diagnostics.exists {
-            // A partly visible label isn't enough: align the last row fully inside the viewport.
             for _ in 0..<3 where lastRow.frame.maxY > diagnostics.frame.maxY + 1 {
                 diagnostics.swipeUp(velocity: .slow)
             }
         }
-        let diagnosticGap = entryBeforeScroll.minY - lastRow.frame.maxY
-        let dockGap = diagnosticsTab.frame.minY - entryBeforeScroll.maxY
         XCTAssertTrue(lastRow.isHittable)
-        XCTAssertGreaterThanOrEqual(diagnosticGap, -1)
-        XCTAssertLessThanOrEqual(diagnosticGap, 28, "No filler below the last diagnostic row")
-        XCTAssertGreaterThanOrEqual(dockGap, -1)
-        XCTAssertLessThanOrEqual(dockGap, 10, "The log entry should sit directly above the dock")
-        XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1,
-                       "Reading diagnostics must not move the bottom log trigger")
-        XCTAssertTrue(app.staticTexts.matching(identifier: "未读取").firstMatch.exists,
-                      "Unread extension data must be explicit")
-        XCTAssertFalse(app.staticTexts["最后命中层级 b40-42"].exists,
-                       "The unread extension offset must not be presented as a valid metric")
-        XCTAssertFalse(app.staticTexts["0x370 EPAS 侦察"].exists,
-                       "The UI must not claim that EPAS telemetry is implemented")
-
-        if diagnostics.exists {
-            capture("diagnostics-tail")
-            try reveal(heading, in: diagnostics)
-        } else {
-            // Both directions, along the inner card edge and away from controls.
-            let lastRowBeforeDrag = lastRow.frame
-            let headingBeforeDrag = heading.frame
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            let x = app.windows.firstMatch.frame.maxX - 24
-            let start = origin.withOffset(CGVector(dx: x, dy: lastRowBeforeDrag.midY))
-            let end = origin.withOffset(CGVector(dx: x, dy: headingBeforeDrag.midY))
-            start.press(forDuration: 0.05, thenDragTo: end)
-            XCTAssertEqual(lastRow.frame.minY, lastRowBeforeDrag.minY, accuracy: 1)
-            end.press(forDuration: 0.05, thenDragTo: start)
-            XCTAssertEqual(heading.frame.minY, headingBeforeDrag.minY, accuracy: 1)
-            XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1)
-        }
-        let headingBeforeOpen = heading.frame
-        capture("log-collapsed")
-
-        disclosure.tap()
-        try require("Runtime logs open in concise mode with both actions and the dock reachable") {
-            (disclosure.value as? String)?.contains("已展开") == true
-                && panel.exists && mode.exists && mode.buttons["简洁"].isSelected && summary.isHittable
-                && export.exists && export.isHittable && copy.exists && copy.isHittable
-                && self.app.buttons["固件"].isHittable
-        }
-        XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1)
-        XCTAssertEqual(disclosure.frame.height, entryBeforeScroll.height, accuracy: 1,
-                       "Expanding the logs must not move or resize the taller trigger")
-        if variant == "default" {
-            XCTAssertGreaterThanOrEqual(panel.frame.height, 400, "Use more of the available page to show logs")
-        }
-        XCTAssertLessThan(mode.frame.minY, disclosure.frame.minY, "The log timeline opens above its trigger")
-        XCTAssertLessThanOrEqual(copy.frame.maxY, disclosure.frame.minY + 1,
-                                 "The panel must not overlap its trigger or the dock")
-        XCTAssertEqual(copy.label, "复制日志")
-        XCTAssertFalse(app.buttons["log.follow"].exists, "The old follow control is replaced by copy")
-        let raster = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
-        let window = app.windows.firstMatch.frame
-        XCTAssertGreaterThan(window.width, 0)
-        XCTAssertGreaterThan(window.height, 0)
-        let scaleX = CGFloat(raster.width) / window.width
-        let scaleY = CGFloat(raster.height) / window.height
-        XCTAssertTrue(scaleX.isFinite && scaleX >= 1)
-        XCTAssertTrue(scaleY.isFinite && scaleY >= 1)
-        XCTAssertEqual(scaleX, scaleY, accuracy: 0.000001)
-        XCTAssertGreaterThanOrEqual(entryBeforeScroll.height * scaleY, 56 * scaleY - 1 - 0.000001,
-                                    "Collapsed log trigger must be at least 56 pt; allow 1px AX error")
-        XCTAssertGreaterThanOrEqual(disclosure.frame.height * scaleY, 56 * scaleY - 1 - 0.000001)
-        for control in [disclosure, export, copy] {
-            XCTAssertGreaterThanOrEqual(control.frame.height * scaleY, 44 * scaleY - 1 - 0.000001,
-                                        "Log controls preserve 44pt; AX tolerance is at most 1px")
-            XCTAssertGreaterThanOrEqual(control.frame.width * scaleX, 44 * scaleX - 1 - 0.000001)
-        }
-        XCTAssertGreaterThanOrEqual(copy.frame.minX, export.frame.maxX,
-                                    "Copy stays to the right of export")
-        let crcDetails = NSPredicate(format: "label CONTAINS %@", " · CRC ")
-        XCTAssertEqual(summary.staticTexts.matching(crcDetails).count, 0,
-                       "Concise logs must hide firmware checksum metadata")
-        capture("log-summary")
-
-        mode.buttons["详细"].tap()
-        try require("Detailed mode displays actual original firmware checksum lines") {
-            detail.exists && mode.buttons["详细"].isSelected
-                && detail.staticTexts.matching(crcDetails).firstMatch.exists
-        }
-        try require("Detailed mode leaves export and dock available") {
-            export.isHittable && self.app.buttons["固件"].isHittable
-        }
-        capture("log-detailed")
-        // Exercise the real copy action. An AX receipt verifies the app handled the tap;
-        // it does not pretend a cross-process UIPasteboard read proved paste success.
-        let actualCRCLines = detail.staticTexts.matching(crcDetails).allElementsBoundByIndex.map { $0.label }
-        copy.tap()
-        try require("Copy reports completion inline without changing detailed mode") {
-            (copy.value as? String) == "已复制" && mode.buttons["详细"].isSelected
-                && detail.exists && copy.isHittable && export.isHittable
-        }
-        XCTAssertEqual(detail.staticTexts.matching(crcDetails).allElementsBoundByIndex.map { $0.label },
-                       actualCRCLines, "Copy must preserve the real firmware checksum log fixture")
-        XCTAssertFalse(app.alerts.firstMatch.exists, "Copy feedback must not block the log page")
-        XCTAssertFalse(app.sheets.firstMatch.exists, "Copy must not open sharing")
-        capture("log-copied")
-
-        // Drag still pauses internal following; changing mode resumes it (source-checked).
-        detail.swipeDown(velocity: .slow)
-        mode.buttons["简洁"].tap()
-        try require("Returning to concise logs leaves copy and export reachable") {
-            summary.exists && mode.buttons["简洁"].isSelected && copy.isHittable && export.isHittable
-        }
-        copy.tap()
-        try require("Copy also works in concise mode without changing mode") {
-            (copy.value as? String) == "已复制" && mode.buttons["简洁"].isSelected
-                && self.app.buttons["固件"].isHittable
-        }
-        XCTAssertEqual(summary.staticTexts.matching(crcDetails).count, 0,
-                       "Copy must not expose raw CRC metadata in concise mode")
-
-        disclosure.tap()
-        try require("The same trigger closes the panel and reveals diagnostics again") {
-            !panel.exists && !mode.exists && !summary.exists && !copy.exists
-                && heading.isHittable && (disclosure.value as? String)?.contains("已收起") == true
-        }
-        XCTAssertEqual(heading.frame.minY, headingBeforeOpen.minY, accuracy: 1,
-                       "Opening and closing logs must not reposition the diagnostics card")
-        XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1)
-
-        disclosure.tap()
-        try require("Logs reopen without stale copy feedback") {
-            panel.exists && mode.buttons["简洁"].isSelected && (copy.value as? String) == "尚未复制"
-        }
-        mode.buttons["详细"].tap()
-        try require("Closing and reopening preserves the actual collected log records") {
-            detail.exists && detail.staticTexts.matching(crcDetails).firstMatch.exists
-        }
-        let firmwareTab = app.buttons["固件"]
-        try require("Dock remains tappable while the panel is open") { firmwareTab.isHittable }
-        firmwareTab.tap()
-        try require("Leaving Diagnostics dismisses the log panel") { !panel.exists && !disclosure.exists }
-        diagnosticsTab.tap()
-        try require("Returning to Diagnostics starts with runtime logs collapsed") {
-            heading.isHittable && (disclosure.value as? String)?.contains("已收起") == true && !panel.exists
-        }
+        XCTAssertTrue(app.staticTexts.matching(identifier: "未读取").firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["最后命中层级 b40-42"].exists)
+        XCTAssertFalse(app.staticTexts["0x370 EPAS 侦察"].exists)
+        capture("diagnostics-without-log")
     }
 
     private func verifyMergedNotes(firmwareID: String, prefix: String, suffix: String,

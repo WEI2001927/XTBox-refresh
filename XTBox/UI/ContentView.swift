@@ -367,7 +367,7 @@ struct ContentView: View {
 
     /// 操作区锚点汇总到固件卡，浮层不参与正文布局。
     private enum FirmwareAnchor: Hashable {
-        case trigger(FirmwarePopup), viewport, reminder
+        case trigger(FirmwarePopup), viewport, reminder, operation
     }
 
     private struct FirmwareAnchorPreferenceKey: PreferenceKey {
@@ -1020,48 +1020,73 @@ struct ContentView: View {
 
     private var firmwareSection: some View {
         let activePopup = fwPopup
-        return Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
-            VStack(alignment: .leading, spacing: 10) {
-                fwSelectRow
-                fwFixedArea(activePopup: activePopup)
+        return VStack(spacing: 8) {
+            Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
+                VStack(alignment: .leading, spacing: 10) {
+                    fwSelectRow
+                    fwFixedArea(activePopup: activePopup)
 
-                // 提醒保留完整高度；上方操作区固定排布。
-                Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
-                    .appFont(12)
-                    .foregroundStyle(Theme.warn)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(1)
-                    .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
-                        [.reminder: $0]
-                    }
+                    // 提醒保留完整高度；上方操作区固定排布。
+                    Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
+                        .appFont(12)
+                        .foregroundStyle(Theme.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .layoutPriority(1)
+                        .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
+                            [.reminder: $0]
+                        }
+                }
             }
-        }
-        // 抽屉覆盖正文但不参与排版；滑动和淡入淡出都发生在各自裁剪区域里。
-        .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
-            GeometryReader { geometry in
-                ZStack(alignment: .topLeading) {
-                    ForEach(FirmwarePopup.allCases, id: \.self) { popup in
-                        if let trigger = anchors[.trigger(popup)],
-                           let viewport = anchors[.viewport],
-                           let reminder = anchors[.reminder] {
-                            let triggerBounds = geometry[trigger]
-                            let top = triggerBounds.maxY + 6
-                            let availableHeight = max(0, geometry[reminder].minY - 10 - top)
-                            let width = max(0, geometry.size.width - AppLayout.cardInset * 2)
-                            if width > 0 && availableHeight >= 76 &&
-                                (popup == .selection || triggerBounds.minY >= geometry[viewport].minY - 1) {
-                                // 固件与预检按内容高度收缩；刷写参数保留原来的高度上限。
-                                let height = popup == .options
-                                    ? min(AppLayout.firmwareListHeight, availableHeight) : availableHeight
-                                fwPopupStage(popup, isOpen: activePopup == popup, width: width, height: height)
-                                    .offset(x: AppLayout.cardInset, y: top)
-                                    .zIndex(activePopup == popup ? 1 : 0)
+            // 抽屉覆盖正文但不参与排版；滑动和淡入淡出都发生在各自裁剪区域里。
+            .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
+                GeometryReader { geometry in
+                    ZStack(alignment: .topLeading) {
+                        ForEach(FirmwarePopup.allCases, id: \.self) { popup in
+                            if let trigger = anchors[.trigger(popup)],
+                               let viewport = anchors[.viewport],
+                               let reminder = anchors[.reminder] {
+                                let triggerBounds = geometry[trigger]
+                                let top = triggerBounds.maxY + 6
+                                let availableHeight = max(0, geometry[reminder].minY - 10 - top)
+                                let width = max(0, geometry.size.width - AppLayout.cardInset * 2)
+                                if width > 0 && availableHeight >= 76 &&
+                                    (popup == .selection || triggerBounds.minY >= geometry[viewport].minY - 1) {
+                                    // 固件与预检按内容高度收缩；刷写参数保留原来的高度上限。
+                                    let height = popup == .options
+                                        ? min(AppLayout.firmwareListHeight, availableHeight) : availableHeight
+                                    fwPopupStage(popup, isOpen: activePopup == popup, width: width, height: height)
+                                        .offset(x: AppLayout.cardInset, y: top)
+                                        .zIndex(activePopup == popup ? 1 : 0)
+                                }
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+
+            logDisclosure
+        }
+        // 日志面板占用固件选择行与常显刷写警示之间的空间，不推动底部入口或导航。
+        .overlayPreferenceValue(FirmwareAnchorPreferenceKey.self) { anchors in
+            GeometryReader { geometry in
+                if logPanelOpen,
+                   let selection = anchors[.trigger(.selection)],
+                   let operation = anchors[.operation] {
+                    let top = geometry[selection].maxY + 8
+                    let bottom = geometry[operation].minY - 8
+                    let regionHeight = max(0, bottom - top)
+                    let height = min(regionHeight, logPanelHeight(in: regionHeight))
+                    if height > 0 {
+                        logPanel
+                            .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2), height: height)
+                            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: -4)
+                            .transition(drawerTransition(from: .bottom))
+                            .position(x: geometry.size.width / 2, y: bottom - height / 2)
+                            .zIndex(2)
+                    }
+                }
             }
         }
     }
@@ -1122,10 +1147,10 @@ struct ContentView: View {
     }
 
     private func toggleFwPopup(_ popup: FirmwarePopup) {
-        if fwPopup == popup {
-            closeFwPopup()
-        } else {
-            withAnimation(drawerAnimation) { fwPopup = popup }
+        let opening = fwPopup != popup
+        withAnimation(drawerAnimation) {
+            if opening { logPanelOpen = false }
+            fwPopup = opening ? popup : nil
         }
     }
 
@@ -1322,7 +1347,7 @@ struct ContentView: View {
         }
         .id(FirmwarePopup.options)
         .anchorPreference(key: FirmwareAnchorPreferenceKey.self, value: .bounds) {
-            [.trigger(.options): $0]
+            [.trigger(.options): $0, .operation: $0]
         }
     }
 
@@ -1596,7 +1621,7 @@ struct ContentView: View {
         let n = engine.bundledFirmware.count
         let v = engine.bundledVerified
         let check = v == n ? "全部预检通过（长度 / CRC32 / md5t）"
-                           : "预检通过 \(v)/\(n)，不一致项见「诊断」→「运行日志」"
+                           : "预检通过 \(v)/\(n)，不一致项见本页底部「运行日志」"
         return "共 \(fwTotalBytes) 字节 · \(n) 个\(check)· 点一行就选中并收起抽屉，不用连盒子，离线也能预检。"
     }
 
@@ -1679,23 +1704,9 @@ struct ContentView: View {
     // MARK: 诊断与运行日志
 
     private var diagnosticsSection: some View {
-        VStack(spacing: 6) {
-            GeometryReader { viewport in
-                // 浮层只遮盖诊断区下部，不挪动诊断、日志入口或底栏。
-                ZStack(alignment: .bottom) {
-                    diagnosticsContent(availableHeight: viewport.size.height)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .allowsHitTesting(!logPanelOpen)
-                        .accessibilityHidden(logPanelOpen)
-
-                    if logPanelOpen {
-                        logPanel
-                            .frame(height: logPanelHeight(in: viewport.size.height))
-                            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: -4)
-                            .transition(drawerTransition(from: .bottom))
-                            .zIndex(1)
-                    }
-                }
+        GeometryReader { viewport in
+            diagnosticsContent(availableHeight: viewport.size.height)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(alignment: .top) {
                     // 用同宽、自然高度的诊断卡测量；额外分给字段的行高不参与测量。
                     diagnosticsCard()
@@ -1705,11 +1716,6 @@ struct ContentView: View {
                         .allowsHitTesting(false)
                         .onContentHeightChange { diagnosticContentHeight = $0 }
                 }
-                .clipped()
-            }
-
-            logDisclosure
-                .layoutPriority(1)
         }
     }
 
@@ -1775,8 +1781,14 @@ struct ContentView: View {
 
     private var logDisclosure: some View {
         Button {
-            if logPanelOpen { hasCopiedLog = false } else { followLog = true }
-            withAnimation(drawerAnimation) { logPanelOpen.toggle() }
+            let opening = !logPanelOpen
+            if opening {
+                followLog = true
+                fwPopup = nil
+            } else {
+                hasCopiedLog = false
+            }
+            withAnimation(drawerAnimation) { logPanelOpen = opening }
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1807,7 +1819,7 @@ struct ContentView: View {
         .accessibilityIdentifier("log.disclosure")
         .accessibilityLabel("运行日志")
         .accessibilityValue(logSummaryCountText + (logPanelOpen ? "，已展开" : "，已收起"))
-        .accessibilityHint(logPanelOpen ? "收起运行日志" : "向上展开运行日志")
+        .accessibilityHint(logPanelOpen ? "收起运行日志" : "在固件页底部向上展开运行日志")
         .accessibilitySortPriority(logPanelOpen ? 1 : 0)
     }
 
