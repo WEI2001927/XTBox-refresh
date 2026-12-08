@@ -230,41 +230,59 @@ final class FirmwarePopupUITests: XCTestCase {
 
     /// Uses real firmware-selection events already produced above; no fake BLE state or injected logs.
     private func verifyLogPage() throws {
-        let logTab = app.buttons["日志"]
-        try require("Log dock button remains reachable") { logTab.exists && logTab.isHittable }
-        logTab.tap()
-        let diagnostics = app.buttons["diagnostics.drawer"]
-        try require("Diagnostics drawer is reachable") { diagnostics.exists && diagnostics.isHittable }
-        diagnostics.tap()
-        try require("Diagnostics groups explain their data sources") {
-            app.staticTexts["盒子回报"].exists
-                && app.staticTexts["App 本地记录"].exists
-                && app.staticTexts["扩展诊断"].exists
-                && app.staticTexts["通信通道"].exists
+        let diagnosticsTab = app.buttons["诊断"]
+        try require("Renamed Diagnostics dock button is reachable") {
+            diagnosticsTab.exists && diagnosticsTab.isHittable
         }
-        for label in ["固件 flags", "3FD 设位计数", "3FD 清位计数",
-                      "保存指令被 App 拦截", "D1 固件调试帧", "0x370 EPAS 数据"] {
-            XCTAssertTrue(app.staticTexts[label].exists, "New diagnostics label must be visible: \(label)")
-        }
-        XCTAssertTrue(app.staticTexts["未读取"].exists, "Unread extension data must be explicit")
-        XCTAssertFalse(app.staticTexts["最后命中层级 b40-42"].exists,
-                       "The unread extension offset must not be presented as a valid metric")
-        XCTAssertFalse(app.staticTexts["0x370 EPAS 侦察"].exists,
-                       "The UI must not claim that EPAS telemetry is implemented")
-        XCTAssertGreaterThanOrEqual(diagnostics.frame.height, 44,
-                                    "Diagnostics disclosure keeps a 44pt hit target")
-        diagnostics.tap()
-        try require("Diagnostics drawer can close") { !app.staticTexts["盒子回报"].exists }
+        XCTAssertFalse(app.buttons["日志"].exists, "The old dock label is retired")
+        diagnosticsTab.tap()
 
+        let diagnostics = app.scrollViews["diagnostics.list"]
+        let heading = diagnostics.staticTexts["诊断与通信"]
+        let disclosure = app.buttons["log.disclosure"]
+        let panel = app.descendants(matching: .any).matching(identifier: "log.panel").firstMatch
         let mode = app.segmentedControls["log.mode"]
         let summary = app.scrollViews["log.summary.list"]
         let detail = app.scrollViews["log.detail.list"]
         let export = app.buttons["log.export"]
         let copy = app.buttons["log.copy"]
-        try require("Logs default to concise mode with export and copy visible") {
-            mode.exists && mode.buttons["简洁"].isSelected && summary.exists
-                && export.exists && export.isHittable && copy.exists && copy.isHittable
+        try require("Diagnostics appear immediately; runtime logs are collapsed") {
+            heading.exists && heading.isHittable && disclosure.exists && disclosure.isHittable
+                && (disclosure.value as? String)?.contains("已收起") == true
+                && !panel.exists && !mode.exists && !summary.exists && !export.exists && !copy.exists
         }
+        XCTAssertFalse(app.buttons["diagnostics.drawer"].exists, "Diagnostics is a card, not a disclosure")
+        XCTAssertTrue((disclosure.value as? String)?.contains("关键事件") == true)
+
+        let entryBeforeScroll = disclosure.frame
+        for label in ["盒子回报", "固件 flags", "3FD 设位计数", "3FD 清位计数", "App 本地记录",
+                      "保存指令被 App 拦截", "扩展诊断", "D1 固件调试帧", "0x370 EPAS 数据"] {
+            try reveal(diagnostics.staticTexts[label], in: diagnostics)
+        }
+        XCTAssertTrue(diagnostics.staticTexts.matching(identifier: "未读取").firstMatch.exists,
+                      "Unread extension data must be explicit")
+        try reveal(diagnostics.staticTexts["通信通道"], in: diagnostics)
+        XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1,
+                       "Scrolling diagnostics must not move the bottom log trigger")
+        XCTAssertFalse(diagnostics.staticTexts["最后命中层级 b40-42"].exists,
+                       "The unread extension offset must not be presented as a valid metric")
+        XCTAssertFalse(diagnostics.staticTexts["0x370 EPAS 侦察"].exists,
+                       "The UI must not claim that EPAS telemetry is implemented")
+        try reveal(heading, in: diagnostics)
+        let headingBeforeOpen = heading.frame
+        capture("log-collapsed")
+
+        disclosure.tap()
+        try require("Runtime logs open in concise mode with both actions and the dock reachable") {
+            (disclosure.value as? String)?.contains("已展开") == true
+                && panel.exists && mode.exists && mode.buttons["简洁"].isSelected && summary.isHittable
+                && export.exists && export.isHittable && copy.exists && copy.isHittable
+                && self.app.buttons["固件"].isHittable
+        }
+        XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1)
+        XCTAssertLessThan(mode.frame.minY, disclosure.frame.minY, "The log timeline opens above its trigger")
+        XCTAssertLessThanOrEqual(copy.frame.maxY, disclosure.frame.minY + 1,
+                                 "The panel must not overlap its trigger or the dock")
         XCTAssertEqual(copy.label, "复制日志")
         XCTAssertFalse(app.buttons["log.follow"].exists, "The old follow control is replaced by copy")
         let raster = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
@@ -276,9 +294,9 @@ final class FirmwarePopupUITests: XCTestCase {
         XCTAssertTrue(scaleX.isFinite && scaleX >= 1)
         XCTAssertTrue(scaleY.isFinite && scaleY >= 1)
         XCTAssertEqual(scaleX, scaleY, accuracy: 0.000001)
-        for control in [export, copy] {
+        for control in [disclosure, export, copy] {
             XCTAssertGreaterThanOrEqual(control.frame.height * scaleY, 44 * scaleY - 1 - 0.000001,
-                                        "Log actions preserve 44pt; AX tolerance is at most 1px")
+                                        "Log controls preserve 44pt; AX tolerance is at most 1px")
             XCTAssertGreaterThanOrEqual(control.frame.width * scaleX, 44 * scaleX - 1 - 0.000001)
         }
         XCTAssertGreaterThanOrEqual(copy.frame.minX, export.frame.maxX,
@@ -324,6 +342,32 @@ final class FirmwarePopupUITests: XCTestCase {
         }
         XCTAssertEqual(summary.staticTexts.matching(crcDetails).count, 0,
                        "Copy must not expose raw CRC metadata in concise mode")
+
+        disclosure.tap()
+        try require("The same trigger closes the panel and reveals diagnostics again") {
+            !panel.exists && !mode.exists && !summary.exists && !copy.exists
+                && heading.isHittable && (disclosure.value as? String)?.contains("已收起") == true
+        }
+        XCTAssertEqual(heading.frame.minY, headingBeforeOpen.minY, accuracy: 1,
+                       "Opening and closing logs must not reposition the diagnostics card")
+        XCTAssertEqual(disclosure.frame.minY, entryBeforeScroll.minY, accuracy: 1)
+
+        disclosure.tap()
+        try require("Logs reopen without stale copy feedback") {
+            panel.exists && mode.buttons["简洁"].isSelected && (copy.value as? String) == "尚未复制"
+        }
+        mode.buttons["详细"].tap()
+        try require("Closing and reopening preserves the actual collected log records") {
+            detail.exists && detail.staticTexts.matching(crcDetails).firstMatch.exists
+        }
+        let firmwareTab = app.buttons["固件"]
+        try require("Dock remains tappable while the panel is open") { firmwareTab.isHittable }
+        firmwareTab.tap()
+        try require("Leaving Diagnostics dismisses the log panel") { !panel.exists && !disclosure.exists }
+        diagnosticsTab.tap()
+        try require("Returning to Diagnostics starts with runtime logs collapsed") {
+            heading.isHittable && (disclosure.value as? String)?.contains("已收起") == true && !panel.exists
+        }
     }
 
     private func verifyMergedNotes(firmwareID: String, prefix: String, suffix: String,
