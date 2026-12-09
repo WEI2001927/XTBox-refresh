@@ -58,6 +58,8 @@ private enum AppLayout {
     static let diagnosticFieldCount: CGFloat = 11
     static let logDisclosureMinHeight: CGFloat = 96
     static let logDisclosureCompactMinHeight: CGFloat = 56
+    /// 入口实测高度的首帧占位；之后由偏好回传的真实高度覆盖。
+    static let logDisclosureFallbackHeight: CGFloat = 118
     static let firmwareListHeight: CGFloat = 288
 }
 
@@ -157,7 +159,7 @@ struct Card<Content: View>: View {
 }
 
 struct SwitchPill: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var pillReduceMotion
     let isOn: Bool
 
     var body: some View {
@@ -171,7 +173,7 @@ struct SwitchPill: View {
             }
         }
         .frame(width: 44, height: 26)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isOn)
+        .animation(pillReduceMotion ? nil : .easeOut(duration: 0.18), value: isOn)
     }
 }
 
@@ -352,7 +354,7 @@ struct ContentView: View {
         }
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var logReduceMotionEnv
     @StateObject private var ble = XTBoxBLE()
     @StateObject private var engine = XTBoxEngine()
 
@@ -379,6 +381,13 @@ struct ContentView: View {
         case trigger(FirmwarePopup), viewport, reminder, operation
     }
 
+    private struct LogDisclosureHeightPreferenceKey: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+            value = max(value, nextValue())
+        }
+    }
+
     private struct FirmwareAnchorPreferenceKey: PreferenceKey {
         static let defaultValue: [FirmwareAnchor: Anchor<CGRect>] = [:]
 
@@ -400,6 +409,15 @@ struct ContentView: View {
     @State private var showLogExportError = false
     @State private var logExportErrorMessage = ""
     @State private var showV3FirmwareConfirmation = false
+    /// 收起态实测的日志入口高度；展开时沿用它，页面其余部分不再移动。
+    @State private var logDisclosureHeight: CGFloat = AppLayout.logDisclosureFallbackHeight
+    @State private var logPanelHeightLive: CGFloat = 0
+    @State private var logPanelContentReady = false
+    @State private var logPanelDragStart: Bool? = nil
+    @State private var logPanelDragOffset: CGFloat = 0
+    /// 展开时立刻拦住底层点击，但外观切换延后；收起时立即恢复。
+    @State private var logInteractivityLocked = false
+    @State private var logPanelCoverVisible = false
 
     private enum LogDisplayMode: String, CaseIterable, Identifiable {
         case summary = "简洁", detailed = "详细"
@@ -459,6 +477,11 @@ struct ContentView: View {
         .onChange(of: tab) { _ in
             fwPopup = nil
             logPanelOpen = false
+            logPanelContentReady = false
+            logInteractivityLocked = false
+            logPanelCoverVisible = false
+            logPanelDragStart = nil
+            logPanelDragOffset = 0
             hasCopiedLog = false
         }
         .onAppear {
@@ -1029,7 +1052,7 @@ struct ContentView: View {
 
     private var firmwareSection: some View {
         let activePopup = fwPopup
-        let coveredPopup = activePopup ?? (logPanelOpen ? FirmwarePopup.selection : nil)
+        let coveredPopup = activePopup ?? (logPanelCoverActive ? FirmwarePopup.selection : nil)
         return VStack(spacing: 8) {
             Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -1074,22 +1097,17 @@ struct ContentView: View {
                         }
                     }
 
-                    if logPanelOpen,
-                       let selection = anchors[.trigger(.selection)],
+                    if let selection = anchors[.trigger(.selection)],
                        let reminder = anchors[.reminder] {
                         let top = geometry[selection].maxY + 8
                         let bottom = geometry[reminder].minY - 8
                         let regionHeight = max(0, bottom - top)
-                        let height = min(regionHeight, logPanelHeight(in: regionHeight))
-                        let compact = usesCompactLogPanelLayout(for: height)
-                        if height > 0 {
-                            logPanel(compact: compact)
-                                .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2), height: height)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: -4)
-                                .transition(logPanelTransition)
-                                .position(x: geometry.size.width / 2, y: bottom - height / 2)
+                        let target = min(regionHeight, logPanelHeight(in: regionHeight))
+                        let shown = logPanelShownHeight(target: target)
+                        let compact = usesCompactLogPanelLayout(for: target)
+                        if regionHeight > 0 {
+                            logPanelStage(width: max(0, geometry.size.width - AppLayout.cardInset * 2),
+                                          bottom: bottom, target: target, shown: shown, compact: compact)
                                 .zIndex(2)
                         }
                     }
@@ -1147,21 +1165,179 @@ struct ContentView: View {
     }
 
     private var drawerAnimation: Animation? {
-        reduceMotion ? nil : .easeInOut(duration: 0.20)
+        logReduceMotion ? nil : .easeInOut(duration: 0.20)
     }
 
-    private var logPanelTransition: AnyTransition {
-        reduceMotion ? .identity : .move(edge: .bottom)
+    /// 面板高度生长/收回：先快后缓，回弹只留一点点。
+    private var logGrowthAnimation: Animation? {
+        logReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88)
+    }
+
+    private var logReduceMotion: Bool { logReduceMotionEnv }
+
+    /// 底层参数行换成静态外观的时机：展开时晚于生长动画，收起时立即恢复。
+    private var logPanelCoverActive: Bool {
+        logPanelCoverVisible || (!logPanelOpen && logInteractivityLocked)
+    }
+
+    /// 折叠态与生长态各自的目标高度；面板收起时高度为 0，但仍保留容器便于测量与手势。
+    /// 入口高度：实测值，并保证不小于点击底线。
+    private var logDisclosureLockedHeight: CGFloat {
+        max(AppLayout.logDisclosureCompactMinHeight,
+            max(AppLayout.logDisclosureMinHeight, logDisclosureHeight))
+    }
+
+    /// 入口手势需要的面板目标高度；由浮层在布局时回写。
+    private var logPanelStageTarget: CGFloat {
+        max(AppLayout.logDisclosureMinHeight, logPanelHeightLive)
+    }
+
+    private func logPanelShownHeight(target: CGFloat) -> CGFloat {
+        let base = logPanelOpen ? target : 0
+        let live = base + logPanelDragOffset
+        // 完全收起时不留 1–2 pt 的残影。
+        return live < 1 ? 0 : min(target, max(0, live))
+    }
+
+    private func logPanelStage(width: CGFloat, bottom: CGFloat, target: CGFloat,
+                               shown: CGFloat, compact: Bool) -> some View {
+        let contentWidth = max(0, width)
+        return ZStack(alignment: .bottom) {
+            Color.clear
+                .frame(width: contentWidth, height: target, alignment: .bottom)
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                logPanel(compact: compact)
+                    .frame(width: contentWidth, height: target, alignment: .top)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .opacity(logPanelContentReady ? 1 : 0)
+                    .offset(y: logPanelContentReady ? 0 : 8)
+            }
+            .frame(width: contentWidth, height: shown, alignment: .bottom)
+            .clipped()
+            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: -4)
+            .contentShape(Rectangle())
+        }
+        .frame(width: contentWidth, height: target, alignment: .bottom)
+        .position(x: width / 2 + AppLayout.cardInset, y: bottom - target / 2)
+        .allowsHitTesting(logInteractivityLocked)
+        .accessibilityHidden(!logPanelOpen)
+        .onAppear { logPanelHeightLive = target }
+        .onChange(of: target) { newValue in logPanelHeightLive = newValue }
+    }
+
+    /// 面板顶部的收/展把手：只在时间线之外的手势区，避免和滚动抢手势。
+    private func logPanelGrip(target: CGFloat) -> some View {
+        HStack(spacing: 8) {
+            Text("收起日志")
+                .appFont(12, weight: .medium)
+                .foregroundStyle(Theme.dim)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down")
+                .appFont(12, weight: .semibold)
+                .foregroundStyle(Theme.accent2)
+        }
+        .frame(minHeight: 32)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { setLogPanelOpen(false) }
+        .gesture(logPanelDragGesture(target: target))
+        .accessibilityElement()
+        .accessibilityLabel("收起运行日志")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("log.panel.grip")
+    }
+
+    private func setLogPanelOpen(_ open: Bool) {
+        // 完全遮盖的交互态与生长动画共用一个弹簧，收起后一并释放。
+        if open {
+            followLog = true
+            fwPopup = nil
+        }
+        hasCopiedLog = false
+        logPanelDragStart = nil
+        logPanelDragOffset = 0
+        logInteractivityLocked = open
+        if logReduceMotion {
+            logPanelCoverVisible = true
+        } else if open {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) {
+                if logPanelOpen { logPanelCoverVisible = true }
+            }
+        } else {
+            logPanelCoverVisible = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                if !logPanelOpen { logPanelCoverVisible = false }
+            }
+        }
+        withAnimation(logGrowthAnimation) {
+            logPanelOpen = open
+        }
+        if logReduceMotion {
+            logPanelContentReady = open
+            return
+        }
+        if open {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                withAnimation(.easeOut(duration: 0.18)) { logPanelContentReady = true }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                followLog = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.10)) { logPanelContentReady = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                if !logPanelOpen { logInteractivityLocked = false }
+            }
+        }
+    }
+
+    /// 入口与面板顶栏共用：跟手拖动，松手按位移或速度判定。
+    private func logPanelDragGesture(target: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard !logReduceMotion, target > 40 else { return }
+                let delta = Double(value.translation.height)
+                if logPanelDragStart == nil {
+                    logPanelDragStart = logPanelOpen
+                    logPanelDragOffset = 0
+                }
+                let base = (logPanelDragStart ?? false) ? Double(target) : 0
+                let projected = min(Double(target), max(0, base - delta))
+                logPanelDragOffset = CGFloat(projected) - base
+            }
+            .onEnded { value in
+                guard !logReduceMotion, let start = logPanelDragStart else {
+                    logPanelDragStart = nil
+                    logPanelDragOffset = 0
+                    return
+                }
+                let velocity = Double(value.predictedEndTranslation.height - value.translation.height)
+                let moved = Double(value.translation.height) + velocity * 0.2
+                logPanelDragStart = nil
+                logPanelDragOffset = 0
+                // 展开态只允许向下收起；收起态只允许向上展开。未过阈值时按原状态回弹。
+                if start {
+                    if moved > 60 { setLogPanelOpen(false) }
+                    else { withAnimation(logGrowthAnimation) { logPanelDragOffset = 0 } }
+                } else {
+                    if moved < -60 { setLogPanelOpen(true) }
+                    else { withAnimation(logGrowthAnimation) { logPanelDragOffset = 0 } }
+                }
+            }
     }
 
     private func drawerTransition(from edge: Edge) -> AnyTransition {
-        reduceMotion ? .identity : .move(edge: edge).combined(with: .opacity)
+        logReduceMotion ? .identity : .move(edge: edge).combined(with: .opacity)
     }
 
     private func toggleFwPopup(_ popup: FirmwarePopup) {
         let opening = fwPopup != popup
+        if logPanelOpen { setLogPanelOpen(false) }
         withAnimation(drawerAnimation) {
-            if opening { logPanelOpen = false }
             fwPopup = opening ? popup : nil
         }
     }
@@ -1419,6 +1595,7 @@ struct ContentView: View {
                 Button { flashAgree.toggle() } label: { checkLabel() }
                     .buttonStyle(.plain)
                     .disabled(otaBusy)
+                    .accessibilityIdentifier("firmware.consent")
                     .accessibilityValue(flashAgree ? "已勾选" : "未勾选")
             } appearance: {
                 checkLabel()
@@ -1428,6 +1605,7 @@ struct ContentView: View {
                 Button { Task { await engine.flash() } } label: { flashLabel() }
                     .buttonStyle(PrimaryButtonStyle())
                     .disabled(flashDisabled)
+                    .accessibilityIdentifier("firmware.start")
             } appearance: {
                 PrimaryButtonStyle.appearance(flashLabel(), isEnabled: !flashDisabled)
             }
@@ -1806,13 +1984,7 @@ struct ContentView: View {
         let latest = ble.logStore.entries.last
         let latestMessage = latest?.message ?? "暂无关键事件。连接盒子后，这里会记录连接、操作结果和异常。"
         return Button {
-            let opening = !logPanelOpen
-            if opening {
-                followLog = true
-                fwPopup = nil
-            }
-            hasCopiedLog = false
-            withAnimation(drawerAnimation) { logPanelOpen = opening }
+            setLogPanelOpen(!logPanelOpen)
         } label: {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 10) {
@@ -1834,64 +2006,78 @@ struct ContentView: View {
                         .fixedSize()
                 }
 
-                // 辅助功能字号下不插入预览块：优先保证固件操作区不被挤掉，
-                // 最新事件仍由下方的 accessibilityLabel 播报。
-                if !logPanelOpen && !logDynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let latest {
-                            HStack(spacing: 8) {
-                                logTimestamp(latest)
-                                logLevelLabel(latest.level)
-                                Spacer(minLength: 0)
-                                if latest.repetitions > 1 {
-                                    Text("×\(latest.repetitions)")
-                                        .appFont(11, weight: .medium)
-                                        .foregroundStyle(Theme.dim)
-                                }
-                            }
-                            Text(latest.message)
-                                .appFont(12, weight: latest.level == .warning || latest.level == .error ? .medium : .regular)
-                                .foregroundStyle(Theme.textBody)
-                                .lineLimit(2)
-                                .truncationMode(.tail)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityIdentifier("log.preview.message")
-                        } else {
-                            Text(latestMessage)
-                                .appFont(12)
-                                .foregroundStyle(Theme.dim)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityIdentifier("log.preview.message")
-                        }
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("log.preview")
-                }
+                logDisclosurePreview(latest: latest, fallback: latestMessage, expanded: logPanelOpen)
             }
             .padding(.horizontal, AppLayout.cardInset)
             .padding(.vertical, 8)
-            .frame(minHeight: logDynamicTypeSize.isAccessibilitySize
-                   ? AppLayout.logDisclosureCompactMinHeight
-                   : AppLayout.logDisclosureMinHeight,
-                   alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: AppLayout.logDisclosureMinHeight, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.lineSoft, lineWidth: 1))
             .contentShape(Rectangle())
+            // 在标签内部量自然高度（不受外层锁死的影响），展开时沿用同一数值。
+            .background(GeometryReader { geometry in
+                Color.clear.preference(key: LogDisclosureHeightPreferenceKey.self,
+                                       value: logPanelOpen ? 0 : geometry.size.height)
+            })
+            .onPreferenceChange(LogDisclosureHeightPreferenceKey.self) { height in
+                guard !logPanelOpen, height > 0, abs(height - logDisclosureHeight) > 0.5 else { return }
+                logDisclosureHeight = height
+            }
         }
         .buttonStyle(.plain)
+        .frame(height: logDisclosureLockedHeight)
+        .simultaneousGesture(logPanelDragGesture(target: logPanelStageTarget))
         .accessibilityIdentifier("log.disclosure")
-        .accessibilityLabel(logPanelOpen ? "运行日志" : "运行日志，最新：\(latestMessage)")
+        .accessibilityLabel("运行日志，最新：\(latestMessage)")
         .accessibilityValue(logSummaryCountText + (logPanelOpen ? "，已展开" : "，已收起"))
         .accessibilityHint(logPanelOpen ? "收起运行日志" : "在固件页底部向上展开运行日志")
         .accessibilitySortPriority(logPanelOpen ? 1 : 0)
+    }
+
+    /// 最新一条事件的预览：收起与展开都常驻，展开时标注状态。
+    @ViewBuilder
+    private func logDisclosurePreview(latest: XTLogEntry?, fallback: String, expanded: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let latest {
+                HStack(spacing: 8) {
+                    logTimestamp(latest)
+                    logLevelLabel(latest.level)
+                    Spacer(minLength: 0)
+                    if expanded {
+                        Text("已展开")
+                            .appFont(11, weight: .medium)
+                            .foregroundStyle(Theme.accent2)
+                    } else if latest.repetitions > 1 {
+                        Text("×\(latest.repetitions)")
+                            .appFont(11, weight: .medium)
+                            .foregroundStyle(Theme.dim)
+                    }
+                }
+                Text(latest.message)
+                    .appFont(12, weight: latest.level == .warning || latest.level == .error ? .medium : .regular)
+                    .foregroundStyle(Theme.textBody)
+                    .lineLimit(logDynamicTypeSize.isAccessibilitySize ? 1 : 2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("log.preview.message")
+            } else {
+                Text(fallback)
+                    .appFont(12)
+                    .foregroundStyle(Theme.dim)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("log.preview.message")
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("log.preview")
     }
 
     private func usesCompactLogPanelLayout(for height: CGFloat) -> Bool {
@@ -1900,6 +2086,7 @@ struct ContentView: View {
             + 16 // 一行模式说明
             + 50 // 默认字号的最小时间线视口
             + 3 * 8 // 四个标准布局分区之间的间距
+            + 32 // 面板顶部的收/展把手
             + (otaBusy ? 44 : 0) // 刷写时面板内的进度行
             + 4 // 描边与布局取整余量
         return logUsesCompactLayout || height < standardMinimumHeight
@@ -1928,6 +2115,8 @@ struct ContentView: View {
             .onChange(of: logMode) { _ in followLog = true }
             .layoutPriority(1)
 
+            logPanelGrip(target: logPanelStageTarget)
+
             if otaBusy {
                 // 面板铺满操作区后会遮住刷写进度，这里补一份同源进度。
                 HStack(spacing: 8) {
@@ -1947,8 +2136,26 @@ struct ContentView: View {
                 logModeNotice
             }
 
-            logTimeline(compact: compact)
-                .frame(minHeight: compact ? 55 : 50, maxHeight: .infinity)
+            ZStack(alignment: .topTrailing) {
+                logTimeline(compact: compact)
+                    .frame(minHeight: compact ? 55 : 50, maxHeight: .infinity)
+                if !followLog && !compact {
+                    Button { followLog = true } label: {
+                        Label("最新", systemImage: "chevron.down")
+                            .appFont(11, weight: .semibold)
+                            .foregroundStyle(Theme.accent2)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Theme.card2))
+                            .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 6)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("log.latest")
+                    .accessibilityLabel("回到最新一条日志")
+                }
+            }
 
             logActions(compact: compact)
                 .layoutPriority(1)
@@ -2136,9 +2343,14 @@ struct ContentView: View {
 
     private func scrollLogToTail(_ reader: ScrollViewProxy) {
         guard logPanelOpen && followLog else { return }
-        // 打开面板或切换模式后等新内容完成布局，再寻找尾部锚点。
+        // 布局完成后再找尾部锚点；这次滚动不参与生长动画，避免时间线自己「飞」。
         DispatchQueue.main.async {
-            if logPanelOpen && followLog { reader.scrollTo("log-tail", anchor: .bottom) }
+            guard logPanelOpen && followLog else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                reader.scrollTo("log-tail", anchor: .bottom)
+            }
         }
     }
 

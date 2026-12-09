@@ -265,27 +265,43 @@ final class FirmwarePopupUITests: XCTestCase {
         let loadedFirmwareLog = app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS %@", "默认已选：")
         ).firstMatch
+        // 预览块在 Button 标签内部，无障碍上并入入口本身，因此用标签文本核对内容。
         try require("Runtime logs are collapsed at the bottom of the firmware page") {
             disclosure.exists && disclosure.isHittable
                 && (disclosure.value as? String)?.contains("已收起") == true
                 && warning.exists && warning.isHittable
-                && !panel.exists && !mode.exists && !summary.exists && !export.exists && !copy.exists
+                && !panel.exists && !mode.exists && !summary.exists
+                && !export.exists && !copy.exists
         }
         XCTAssertTrue(disclosure.label.contains("运行日志"))
         XCTAssertTrue(disclosure.label.contains("已选择内置固件：稳定版"),
                       "Collapsed preview accessibility label must expose the latest real firmware-selection event")
         try require("Collapsed runtime logs expose the latest event in a preview-sized card") {
-            // 默认字号显示两行预览，入口因此至少 96 pt；辅助功能字号不插预览块，沿用 44 pt 点击底线。
-            let minimumHeight: CGFloat = self.variant == "default" ? 96 : 44
+            // 预览块在所有字号下常驻，入口高度按实测锁定，且不低于 96 pt。
+            let minimumHeight: CGFloat = 96
             return disclosure.exists && disclosure.frame.width > 0
                 && disclosure.frame.height >= minimumHeight
                 && disclosure.label.contains("已选择内置固件：稳定版")
         }
+        let collapsedDisclosureFrame = disclosure.frame
+        let collapsedCardFrame = warning.frame
         XCTAssertFalse(app.buttons["diagnostics.drawer"].exists)
         XCTAssertFalse(app.buttons["日志"].exists)
         capture("firmware-log-collapsed-preview")
 
         disclosure.tap()
+        try require("Expanded runtime logs keep the newest event visible in the trigger itself") {
+            disclosure.frame.height > 0
+                && abs(disclosure.frame.height - collapsedDisclosureFrame.height) <= 1
+                && disclosure.label.contains("已选择内置固件：稳定版")
+                && (disclosure.value as? String)?.contains("已展开") == true
+        }
+        try require("Expanding the runtime log does not push the firmware card or the warning row") {
+            // 生长式展开只改面板高度，固件卡片与常显警示行不应发生位移。
+            abs(warning.frame.minY - collapsedCardFrame.minY) <= 1
+                && abs(disclosure.frame.minY - collapsedDisclosureFrame.minY) <= 1
+                && abs(disclosure.frame.height - collapsedDisclosureFrame.height) <= 1
+        }
         try require("Runtime log panel opens as a solid overlay while preserving the selection row, warning, and dock") {
             (disclosure.value as? String)?.contains("已展开") == true
                 && panel.exists && mode.exists && mode.buttons["简洁"].isSelected
@@ -320,6 +336,8 @@ final class FirmwarePopupUITests: XCTestCase {
                                  "The log trigger stays above the dock")
         XCTAssertEqual(copy.label, "复制日志")
         XCTAssertFalse(app.buttons["log.follow"].exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "log.panel.grip").firstMatch.exists,
+                      "The panel keeps a drag grip above the timeline")
         capture("firmware-log-summary")
 
         let startupLogIntersectsViewport = {
