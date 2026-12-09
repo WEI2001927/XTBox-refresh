@@ -26,7 +26,40 @@ final class XTBoxEngine: ObservableObject {
         case covert
     }
 
-    // MARK: 固件
+    // MARK: 操作反馈
+
+    /// UI-facing outcome for reads and switch operations. The associated message is
+    /// intentionally kept close to the operation so a caller can render it without
+    /// parsing the diagnostic log.
+    enum OperationFeedback: Equatable {
+        case idle
+        case working(String)
+        case success(String)
+        case failure(String)
+
+        var message: String? {
+            switch self {
+            case .idle: return nil
+            case let .working(message), let .success(message), let .failure(message): return message
+            }
+        }
+
+        var isFailure: Bool {
+            if case .failure = self { return true }
+            return false
+        }
+    }
+
+    @Published private(set) var switchFeedback: [String: OperationFeedback] = [:]
+    @Published private(set) var stateFeedback: OperationFeedback = .idle
+    @Published private(set) var bulkSwitchFeedback: OperationFeedback = .idle
+
+    private enum SwitchApplyResult {
+        case success(String)
+        case failure(String)
+        case stale
+    }
+
 
     /// 默认预选固件：稳定版·表盘兼容（保留官方版本号 1.1.49、支持官方表盘、已实车验证）
     static let defaultFirmwareID = "mcu_1.1.49_dialcompat"
@@ -200,6 +233,9 @@ final class XTBoxEngine: ObservableObject {
         allOffBusy = false
         finishingRequestID = nil
         isFinishingFlash = false
+        switchFeedback = [:]
+        stateFeedback = .idle
+        bulkSwitchFeedback = .idle
         clearSwitchSnapshot()
     }
 
@@ -223,10 +259,36 @@ final class XTBoxEngine: ObservableObject {
             && readTransportGeneration == transport.connectionGeneration && !Task.isCancelled
     }
 
+    private func feedbackIsCurrent(session: UUID, generation: UUID, on transport: XTBoxBLE) -> Bool {
+        connectionID == session && ble === transport && transport.connectionGeneration == generation
+            && transport.state == .ready && !Task.isCancelled
+    }
+
     /// 只查询盒子的实际状态；连接、刷新与写入后回读均不发送设置探针。
     @discardableResult
     func readState() async -> Bool {
-        await refreshState(switchSession: nil)
+        let session = connectionID
+        guard let transport = ble else {
+            stateFeedback = .failure("未连接盒子，无法读取状态")
+            return false
+        }
+        let generation = transport.connectionGeneration
+        guard transport.state == .ready else {
+            stateFeedback = .failure("盒子尚未连接，无法读取状态")
+            return false
+        }
+        stateFeedback = .working("正在读取盒子状态…")
+        let complete = await refreshState(switchSession: nil)
+        guard feedbackIsCurrent(session: session, generation: generation, on: transport) else {
+            return complete
+        }
+        if complete {
+            stateFeedback = .success("盒子状态已刷新")
+        } else {
+            let detail = readStage == "读取完成" ? "读取未完成，请重试" : readStage
+            stateFeedback = .failure(detail)
+        }
+        return complete
     }
 
     /// Only the switch operation that owns this connection may run its pre/post-save read.
@@ -508,11 +570,13 @@ final class XTBoxEngine: ObservableObject {
 
     /// 用户写入串行执行；成功与否只看随后的设备回读，不把本地意图当作设备状态。
     @discardableResult
-    private func applySwitches(_ target: UInt8) async -> Bool {
-        guard let ble, ble.state == .ready, status != nil, !swBusy else { return false }
+    private func applySwitches(_ target: UInt8) async -> SwitchApplyResult {
+        guard let ble, ble.state == .ready, status != nil, !swBusy else {
+            return .failure("状态未同步或已有开关操作进行中")
+        }
         guard !Self.hasAPConflict(target) else {
             reportAPConflict()
-            return false
+            return .failure("AP 自动变道与 EAP 互斥，请先关闭其中一项")
         }
         let id = UUID()
         let session = connectionID
@@ -527,57 +591,99 @@ final class XTBoxEngine: ObservableObject {
         do {
             try await sendFlags(target)
             try await Task.sleep(nanoseconds: 400_000_000)
-            guard session == connectionID, writeRequestID == id, ble.state == .ready else { return false }
+            guard session == connectionID, writeRequestID == id, ble.state == .ready else { return .stale }
             guard await refreshState(switchSession: session) else {
                 if session == connectionID {
                     readStage = "写入已发送，但回读未完成；请刷新确认实际状态"
                     ble.log(readStage)
+                    return .failure(readStage)
                 }
-                return false
+                return .stale
             }
-            guard session == connectionID, writeRequestID == id else { return false }
+            guard session == connectionID, writeRequestID == id else { return .stale }
             if flags == target {
-                ble.log(String(format: "回读一致 ✓ flags=0x%02X", flags))
-                return true
+                let message = String(format: "回读一致，开关状态已确认（flags=0x%02X）", flags)
+                ble.log(message)
+                return .success(message)
             }
-            ble.log(String(format: "回读 0x%02X ≠ 期望 0x%02X（该固件可能不支持这一位）", flags, target))
+            let message = String(format: "回读不一致：设备为 0x%02X，期望 0x%02X", flags, target)
+            ble.log(message)
+            return .failure(message)
         } catch {
-            guard session == connectionID else { return false }
+            guard session == connectionID else { return .stale }
             intentFlags = flags
             readStage = "写开关失败：\(error.localizedDescription)"
             ble.log(readStage)
+            return .failure(readStage)
         }
-        return false
+    }
+
+    private func setFeedback(_ feedback: OperationFeedback, for key: String, session: UUID) {
+        guard session == connectionID, !Task.isCancelled else { return }
+        switchFeedback[key] = feedback
+    }
+
+    private func setBulkFeedback(_ feedback: OperationFeedback, session: UUID) {
+        guard session == connectionID, !Task.isCancelled else { return }
+        bulkSwitchFeedback = feedback
     }
 
     func toggle(_ id: String) async {
-        guard canEditRecognizedSwitches, recognizedSwitchValue(id) != nil else { return }
-        let desiredOn = !Self.isSwitchOn(flags, id)
         let session = connectionID
+        guard canEditRecognizedSwitches, recognizedSwitchValue(id) != nil else {
+            if Self.flagMask(id) != nil {
+                setFeedback(.failure("状态未同步，暂时无法操作"), for: id, session: session)
+            }
+            return
+        }
+        setFeedback(.working("正在读取并写入开关…"), for: id, session: session)
+        let desiredOn = !Self.isSwitchOn(flags, id)
         pendingSwitch = id
         defer {
             if session == connectionID { pendingSwitch = nil }
         }
         // 写入前再查询一次，基于盒子最新 flags 保留其它网站设置的无关位。
-        guard await refreshState(switchSession: session), session == connectionID else { return }
-        guard recognizedSwitchValue(id) != nil else { return }
-        guard let target = Self.switchTarget(flags, id, on: desiredOn) else {
-            reportAPConflict()
+        guard await refreshState(switchSession: session), session == connectionID else {
+            setFeedback(.failure("读取状态失败，未写入开关"), for: id, session: session)
             return
         }
-        await applySwitches(target)
+        guard recognizedSwitchValue(id) != nil else {
+            setFeedback(.failure("该开关状态未知，未写入"), for: id, session: session)
+            return
+        }
+        guard let target = Self.switchTarget(flags, id, on: desiredOn) else {
+            reportAPConflict()
+            setFeedback(.failure("AP 自动变道与 EAP 互斥，请先关闭其中一项"), for: id, session: session)
+            return
+        }
+        switch await applySwitches(target) {
+        case let .success(message): setFeedback(.success(message), for: id, session: session)
+        case let .failure(message): setFeedback(.failure(message), for: id, session: session)
+        case .stale: break
+        }
     }
 
     func allOff() async {
-        guard canEditRecognizedSwitches else { return }
         let session = connectionID
+        guard canEditRecognizedSwitches else {
+            setBulkFeedback(.failure("状态未同步，暂时无法执行批量关闭"), session: session)
+            return
+        }
         allOffBusy = true
+        setBulkFeedback(.working("正在读取并关闭其它功能…"), session: session)
         defer {
             if session == connectionID { allOffBusy = false }
         }
-        guard await refreshState(switchSession: session), session == connectionID else { return }
-        if await applySwitches(Self.allOffTarget(flags)) {
+        guard await refreshState(switchSession: session), session == connectionID else {
+            setBulkFeedback(.failure("读取状态失败，未执行批量关闭"), session: session)
+            return
+        }
+        switch await applySwitches(Self.allOffTarget(flags)) {
+        case let .success(message):
             ble?.log("全部关闭完成（仅保留绿灯续行和高速自动暂停状态）")
+            setBulkFeedback(.success(message), session: session)
+        case let .failure(message): setBulkFeedback(.failure(message), session: session)
+        case .stale: break
         }
     }
 

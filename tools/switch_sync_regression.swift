@@ -834,6 +834,95 @@ struct SwitchSyncRegression {
         ble.logs.filter { $0.contains("回读一致") || $0.contains("全部关闭完成") }.count
     }
 
+    static var operationFeedbackAssertions = 0
+    static func feedbackCheck(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        operationFeedbackAssertions += 1
+        if !condition() { throw XTBLEError.unexpected("operation feedback: " + message) }
+    }
+
+    static func operationFeedbackRegression() async throws {
+        var cases: [String] = []
+        do {
+            let (ble, engine) = try await connected { $0.deviceFlags = 0x08 }
+            await engine.toggle("AP_293")
+            guard case let .success(message)? = engine.switchFeedback["AP_293"] else {
+                throw XTBLEError.unexpected("operation feedback: successful toggle did not publish success")
+            }
+            try feedbackCheck(!message.isEmpty && !engine.switchFeedback["AP_293"]!.isFailure,
+                              "successful toggle lost its verified message")
+            await engine.allOff()
+            guard case .success? = engine.bulkSwitchFeedback else {
+                throw XTBLEError.unexpected("operation feedback: successful allOff did not publish success")
+            }
+            try feedbackCheck(ble.deviceFlags == 0x08 && engine.flags == 0x08,
+                              "successful allOff changed the preserved mode bit")
+            let refreshed = await engine.readState()
+            try feedbackCheck(refreshed, "ordinary successful read returned false")
+            guard case .success? = engine.stateFeedback else {
+                throw XTBLEError.unexpected("operation feedback: successful read did not publish success")
+            }
+            cases.append("success_read_toggle_alloff")
+        }
+        do {
+            let (ble, engine) = try await connected { $0.deviceFlags = 0x08; $0.ignoreWrites = true }
+            await engine.toggle("AP_293")
+            guard case let .failure(message)? = engine.switchFeedback["AP_293"] else {
+                throw XTBLEError.unexpected("operation feedback: mismatched readback did not publish failure")
+            }
+            try feedbackCheck(message.contains("回读"), "mismatched readback omitted its reason")
+            try feedbackCheck(ble.deviceFlags == 0x08 && engine.flags == 0x08,
+                              "mismatched readback leaked intended flags")
+            cases.append("readback_mismatch")
+        }
+        do {
+            let (ble, engine) = try await connected { $0.deviceFlags = 0x08; $0.failReads = true }
+            let read = await engine.readState()
+            try feedbackCheck(!read, "failed read returned success")
+            guard case .failure? = engine.stateFeedback else {
+                throw XTBLEError.unexpected("operation feedback: failed read did not publish failure")
+            }
+            await engine.toggle("AP_293")
+            guard case .failure? = engine.switchFeedback["AP_293"] else {
+                throw XTBLEError.unexpected("operation feedback: toggle read failure did not publish failure")
+            }
+            await engine.allOff()
+            guard case .failure? = engine.bulkSwitchFeedback else {
+                throw XTBLEError.unexpected("operation feedback: allOff read failure did not publish failure")
+            }
+            try feedbackCheck(ble.writes.isEmpty && engine.status == nil,
+                              "read failure permitted a setting or retained confirmed state")
+            cases.append("read_failure")
+        }
+        do {
+            let (ble, engine) = try await connected { $0.deviceFlags = 0x08 }
+            ble.holdNextPageOne = true
+            let old = Task { await engine.toggle("AP_293") }
+            try await settle { ble.heldReply != nil }
+            guard let (continuation, payload) = ble.heldReply else {
+                throw XTBLEError.unexpected("operation feedback: old task did not suspend")
+            }
+            ble.heldReply = nil
+            ble.state = .idle
+            ble.deviceFlags = 0x08
+            ble.state = .ready
+            try await settle { engine.status?.flags == 0x08 && !engine.isReading }
+            let fresh = Task { await engine.toggle("AP_293") }
+            await fresh.value
+            guard case .success? = engine.switchFeedback["AP_293"] else {
+                throw XTBLEError.unexpected("operation feedback: new session did not publish success")
+            }
+            continuation.resume(returning: payload)
+            await old.value
+            try feedbackCheck(engine.flags == 0x09 && ble.deviceFlags == 0x09,
+                              "late old task changed the new session snapshot")
+            guard case .success? = engine.switchFeedback["AP_293"] else {
+                throw XTBLEError.unexpected("operation feedback: stale task overwrote new-session success")
+            }
+            cases.append("stale_old_task_new_session")
+        }
+        print("OPERATION_FEEDBACK_REGRESSION_OK cases=\(cases.count) assertions=\(operationFeedbackAssertions) scenarios=\(cases.joined(separator: ","))")
+    }
+
     static func switchRulesRegression() async throws {
         let keys = ["AP_293", "TLSSC_3FD", "DND", "GOG", "GOG_GATE", "EAP", "SUMMON"]
         var cases: [String] = []
@@ -1032,7 +1121,7 @@ struct SwitchSyncRegression {
                                        "failed or mismatched write reported success or leaked target state")
                         try rulesCheck(ble.writes == (failure == "write" ? [] : [target]),
                                        "write-failure fixture did not execute the intended save path")
-                        try rulesCheck(ble.logs.contains { failure == "write" ? $0.contains("失败") : $0.contains("≠") },
+                        try rulesCheck(ble.logs.contains { failure == "write" ? $0.contains("失败") : $0.contains("回读不一致") },
                                        "failed or mismatched write had no diagnostic")
                     }
                     cases.append("\(channel)_\(operation)_\(failure)")
@@ -1319,7 +1408,7 @@ struct SwitchSyncRegression {
         let (ignored, ignoredEngine)=try await connected { $0.deviceFlags=8; $0.ignoreWrites=true }
         await ignoredEngine.toggle("AP_293")
         try check(ignoredEngine.flags == 8 && ignoredEngine.intentFlags == 8,"write intent leaked into actual state")
-        try check(ignored.logs.contains { $0.contains("≠") },"mismatched readback not reported")
+        try check(ignored.logs.contains { $0.contains("回读不一致") },"mismatched readback not reported")
         let (failed, failedEngine)=try await connected { $0.deviceFlags=8; $0.failWrites=true }
         await failedEngine.toggle("AP_293")
         try check(failedEngine.flags == 8 && failedEngine.intentFlags == 8 && failed.writes.isEmpty,"failed write changed UI state")
@@ -1397,6 +1486,7 @@ struct SwitchSyncRegression {
         print("SWITCH_SYNC_REGRESSION_OK snapshots=\(snapshots) assertions=\(assertions) bit_patterns=256")
         try await v3FirmwareRecognition()
         try await switchRulesRegression()
+        try await operationFeedbackRegression()
         try await automaticFlashCleanup()
     }
 }
