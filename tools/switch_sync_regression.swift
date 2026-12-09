@@ -851,14 +851,14 @@ struct SwitchSyncRegression {
             try feedbackCheck(!message.isEmpty && !engine.switchFeedback["AP_293"]!.isFailure,
                               "successful toggle lost its verified message")
             await engine.allOff()
-            guard case .success? = engine.bulkSwitchFeedback else {
+            guard case .success(_) = engine.bulkSwitchFeedback else {
                 throw XTBLEError.unexpected("operation feedback: successful allOff did not publish success")
             }
             try feedbackCheck(ble.deviceFlags == 0x08 && engine.flags == 0x08,
                               "successful allOff changed the preserved mode bit")
             let refreshed = await engine.readState()
             try feedbackCheck(refreshed, "ordinary successful read returned false")
-            guard case .success? = engine.stateFeedback else {
+            guard case .success(_) = engine.stateFeedback else {
                 throw XTBLEError.unexpected("operation feedback: successful read did not publish success")
             }
             cases.append("success_read_toggle_alloff")
@@ -878,7 +878,7 @@ struct SwitchSyncRegression {
             let (ble, engine) = try await connected { $0.deviceFlags = 0x08; $0.failReads = true }
             let read = await engine.readState()
             try feedbackCheck(!read, "failed read returned success")
-            guard case .failure? = engine.stateFeedback else {
+            guard case .failure(_) = engine.stateFeedback else {
                 throw XTBLEError.unexpected("operation feedback: failed read did not publish failure")
             }
             await engine.toggle("AP_293")
@@ -886,7 +886,7 @@ struct SwitchSyncRegression {
                 throw XTBLEError.unexpected("operation feedback: toggle read failure did not publish failure")
             }
             await engine.allOff()
-            guard case .failure? = engine.bulkSwitchFeedback else {
+            guard case .failure(_) = engine.bulkSwitchFeedback else {
                 throw XTBLEError.unexpected("operation feedback: allOff read failure did not publish failure")
             }
             try feedbackCheck(ble.writes.isEmpty && engine.status == nil,
