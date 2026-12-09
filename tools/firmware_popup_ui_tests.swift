@@ -57,7 +57,16 @@ final class FirmwarePopupUITests: XCTestCase {
 
         // The app launches on the connection page; navigate using its real dock button.
         let firmwareTab = app.buttons["固件"]
-        try require("Firmware dock button is tappable") { firmwareTab.exists && firmwareTab.isHittable }
+        // A cold simulator can expose the first app snapshot late; wait for the real dock,
+        // without relaunching the app or treating a timeout as a passing UI check.
+        let dockWaitStarted = Date()
+        try require("Firmware dock button is tappable", timeout: 60) {
+            let exists = firmwareTab.exists
+            let hittable = exists && firmwareTab.isHittable
+            print("FIRMWARE_LAUNCH_WAIT \(self.variant) exists=\(exists) hittable=\(hittable) elapsed=\(Date().timeIntervalSince(dockWaitStarted))")
+            return exists && hittable
+        }
+        print("FIRMWARE_LAUNCH_READY \(variant) dock_frame=\(firmwareTab.frame)")
         firmwareTab.tap()
         try require("Firmware selection trigger appears") { self.trigger("selection").exists }
         assertNoStandaloneNotes()
@@ -307,13 +316,49 @@ final class FirmwarePopupUITests: XCTestCase {
                 && logFrame.maxY > viewport.minY + 1
                 && logFrame.minY < viewport.maxY - 1
         }
+        func recordStartupLogSearch(direction: String, attempt: Int, phase: String) {
+            let viewport = summary.frame
+            let exists = loadedFirmwareLog.exists
+            let targetFrame = exists ? String(describing: loadedFirmwareLog.frame) : "not-instantiated"
+            let visibleRows = summary.staticTexts.allElementsBoundByIndex.compactMap { row -> String? in
+                let frame = row.frame
+                guard frame.width > 0 && frame.height > 0,
+                      frame.maxY > viewport.minY + 1, frame.minY < viewport.maxY - 1 else { return nil }
+                return "\(row.label.replacingOccurrences(of: "\n", with: " ")) @ \(frame)"
+            }
+            let scrollbars = summary.descendants(matching: .other).matching(
+                NSPredicate(format: "label CONTAINS %@ OR label CONTAINS[c] %@", "滚动条", "scroll bar")
+            ).allElementsBoundByIndex.map { "\($0.label)=\($0.value as? String ?? "unknown")" }
+            print("FIRMWARE_LOG_SCROLL \(variant) direction=\(direction) attempt=\(attempt) phase=\(phase) target_exists=\(exists) target_frame=\(targetFrame) viewport=\(viewport) scrollbars=\(scrollbars) visible_rows=\(visibleRows)")
+        }
+        recordStartupLogSearch(direction: "initial", attempt: 0, phase: "before")
         if !startupLogIntersectsViewport() {
-            // The list begins at offset 0 with the catalog event first; advance through later
-            // rows by moving the content upward until the startup event intersects the viewport.
-            for _ in 0..<8 {
-                summary.swipeUp(velocity: .slow)
+            // Follow-latest may already have moved to the tail. LazyVStack can omit older
+            // rows from AX there, so search both directions rather than assume offset 0.
+            let targetIsBelow = loadedFirmwareLog.exists
+                && loadedFirmwareLog.frame.minY >= summary.frame.maxY
+            let directions = targetIsBelow ? ["up", "down"] : ["down", "up"]
+            for direction in directions {
+                for attempt in 1...24 {
+                    if startupLogIntersectsViewport() { break }
+                    recordStartupLogSearch(direction: direction, attempt: attempt, phase: "before")
+                    let upper = summary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+                    let lower = summary.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+                    let start = direction == "down" ? upper : lower
+                    let end = direction == "down" ? lower : upper
+                    // Keep successive observations overlapping, and hold briefly to suppress
+                    // flick inertia. A short press avoids invoking selectable text's long press.
+                    start.press(forDuration: 0.05, thenDragTo: end,
+                                withVelocity: .slow, thenHoldForDuration: 0.2)
+                    recordStartupLogSearch(direction: direction, attempt: attempt, phase: "after")
+                    if startupLogIntersectsViewport() { break }
+                }
                 if startupLogIntersectsViewport() { break }
             }
+        }
+        if !startupLogIntersectsViewport() {
+            print("FIRMWARE_LOG_SEARCH_BUDGET_EXHAUSTED \(variant) maximum_drags_per_direction=24")
+            capture("firmware-log-search-exhausted")
         }
         try require("The firmware startup event enters the visible runtime log viewport while scrolling") {
             startupLogIntersectsViewport()

@@ -14,16 +14,20 @@ R7 Actions run `48140270137` 的核心回归、模拟器准备和 UI 编译通�
 
 R8 Actions run `48152193716` 的核心回归、模拟器准备和 UI 编译均通过，但 XCTest Runner 在开始用例前报 `The test runner failed to initialize for UI testing` / `Timed out waiting for AX loaded notification`。xcresult 只有 `System Failures` runner 初始化错误，没有任何测试用例结果；最终截图仍是模拟器主屏幕。因此该次没有验证 R8 的双字号断言，也没有进入 Release 构建。R9 在 workflow 中加了限定恢复：仅当两条 Runner 初始化错误同时出现且还没有 UI 用例启动时，才保存首份 xcresult、重启同一模拟器并复跑一次；测试断言失败、其他错误及复跑失败仍让整步失败。
 
-R9 Actions run `48159773345` 的核心 Swift 回归、模拟器准备和 UI 测试 App 编译通过；Runner 正常启动，两项真实 UI 测试都运行到尾部后在上述启动日志可见性条件失败，默认/XXXL 用例时长分别 374 秒和 339 秒。失败 artifact `16219221277` 的 assertion 截图显示日志面板已有实际记录，xcresult 数据库及 AX 树都包含 `默认已选：` 行。此时默认视口为 y=295..350 pt、日志行从 y=382 pt 开始；XXXL 视口为 y=316.7..376 pt、日志行从 y=418.7 pt 开始。两棵 AX 树的滚动指示均显示 value `0%`，activity 记录为 8 次 `Swipe down "log.summary.list"`，即从初始偏移向错误方向拖动，未推进到下一条。两种字号均停在该同一测试断言，Release 阶段因门禁跳过。R9 的 runner AX 自动重启条件没有触发；这不是 runner 初始化故障，也不是 App 缺少启动记录。
+R9 Actions run `48159773345` 的核心 Swift 回归、模拟器准备和 UI 测试 App 编译通过；Runner 正常启动，两项真实 UI 测试都在启动日志可见性条件失败，默认/XXXL 用例时长分别 374 秒和 339 秒。失败 artifact `16219221277` 的 assertion 截图显示日志面板已有实际记录，xcresult 数据库及 AX 树都包含 `默认已选：` 行。终态默认视口为 y=295..350 pt、目标行从 y=382 pt 开始；XXXL 视口为 y=316.7..376 pt、目标行从 y=418.7 pt 开始。两棵终态 AX 树均显示滚动值 `0%`，activity 为 8 次 `Swipe down "log.summary.list"`。这些数据仅证明搜索结束时位于顶部，未证明打开面板或开始搜索时就在顶部；先前“从初始 0% 向错误方向拖动”的结论过强，本次校正。Release 阶段因断言失败跳过，Runner 初始化重试未触发。
 
-R10 仅将启动记录的真实滚动动作从 `swipeDown` 改为 `swipeUp`，保持“日志 frame 与 viewport 相交”的可见性验证、循环上限及 App 展示代码原样。候选须重新通过默认与 XXXL 全流程后，才进入 Release IPA 构建。
+R10 仅将启动记录搜索的 `swipeDown` 改为 `swipeUp`，保留原来的 frame/viewport 相交断言及 App 实现。Actions run `48193875466` / commit `87cab64febb2c574b2de8728669dca352a06c0ed` 的核心回归、模拟器准备及 UI 编译通过，但两套 UI 失败，Release 未执行。默认用例在首个“固件”按钮的 10 秒存在且可点击条件超时：初次查询约 t=28.60s，约 t=42.93s 的断言截图及随后 AX 已显示按钮；支持扩大首次就绪等待窗口，具体冷启动/AX 延迟原因仍未定位。XXXL 已通过日志面板、59.3 pt 时间线与最新事件交集断言，手势前摘要截图已显示最新记录末尾；8 次向上滑后终态 AX 为 `100%`，惰性列表只保留最新记录，旧启动行的 `exists` 为 false。源码打开时跟随最新并异步滚至尾锚点，说明单向搜索对实际起点的假设不成立。失败 artifact `16233248374` 为 153,159,242 字节，SHA-256 `c13cba26b7c631b26e28555439e8a67599a9b0c4c4dcd21a171a1c60f6483b76`；原始截图、AX、日志和 xcresult 均保留。
+
+R11 只修改 UI 测试和说明，App 展示与业务实现保持 R10 原样。首次入口改为最多 60 秒等待同一真实按钮的 `exists && isHittable` 并记录耗时，不重新启动 App 或跳过断言。启动行搜索按已存在的目标 frame 选首方向；目标尚未实例化时先向较早记录搜索，再反向。每方向最多 24 次，使用视口 15% 与 85% 之间的短程拖动，初始按住 0.05 秒、慢速拖动、末端停留 0.2 秒，减少甩动越过短视口的影响；手势前后打印目标存在/frame、viewport、可见行 label/frame 和可用的滚动条值。找到后立即结束整个搜索，仍要求相交边界留 1 pt；预算耗尽继续失败并留图，不推断记录缺失。拖动次数是有限搜索预算，不是完整遍历证明。
+
+拖动接口签名已对照 [Apple XCUICoordinate 文档](https://developer.apple.com/documentation/xcuiautomation/xcuicoordinate/press(forduration:thendragto:withvelocity:thenholdforduration:))；实际 SDK 编译和 UI 执行仍须在本轮冻结候选对应的云端运行验证。
 
 ## UI 回归
 
-`tools/firmware_popup_ui_tests.swift` 检查日志面板及控件、至少 50 pt 的时间线、最新稳定版选择事件在视口内可见，再在视口初始偏移处向上滚动内容、以日志 frame 和时间线 viewport 的几何交集确认启动时「默认已选：」记录可见。简洁／详细模式、CRC 明细、复制、切换固件抽屉关闭日志均纳入回归。R5 证明打开抽屉关闭日志后复制完成标记仍保留；R6 在日志面板开合时重置复制反馈，重新展开后回到“尚未复制”。XXXL 说明验证完整无障碍 frame 落在实际预检滚动视口内。
+`tools/firmware_popup_ui_tests.swift` 检查日志面板及控件、至少 50 pt 的时间线、最新稳定版选择事件在视口内可见，再通过有上限的双向真实短拖动，以日志 frame 和时间线 viewport 的几何交集确认启动时「默认已选：」记录可见。搜索同时记录手势前后可见内容，不假定初始偏移或把惰性列表的目标暂未实例化当成数据缺失。简洁／详细模式、CRC 明细、复制、切换固件抽屉关闭日志均纳入回归。R5 证明打开抽屉关闭日志后复制完成标记仍保留；R6 在日志面板开合时重置复制反馈，重新展开后回到“尚未复制”。XXXL 说明验证完整无障碍 frame 落在实际预检滚动视口内。
 
 默认字号核对长短说明文本与预检正文视口的高度差，并保留重复打开、重新打开后的说明内容检查。
 
 ## 构建状态
 
-版本为 `2.0 (25)`，build24 保持原样。用户此前选择的完整 UI 验收已用于 R5–R9。R5 Actions run `48120811749` 的核心回归、模拟器准备和 UI 编译通过；两字号 XCTest 分别暴露预检高度测试使用错误 AX 外框、日志复制反馈未重置。R6 run `48130820147` 的核心回归、模拟器准备和 UI 编译通过；两字号 UI 用例因默认日志查询误命中旧记录、XXXL 静态文本误用 `isHittable` 而失败，Release 未执行。R7 run `48140270137` 的核心回归、模拟器准备和 UI 编译成功；两字号用例最终失败于启动日志的 `isHittable` 断言，Release 未执行。R8 run `48152193716` 在 XCTest Runner 初始化阶段因 AX 通知超时失败，未进入任何 UI 测试用例和 Release 阶段。R9 run `48159773345` 的核心回归、模拟器准备和 UI 测试 App 编译成功；两字号均因旧记录滚动方向错误而失败，Release 未执行。R10 冻结候选只把 UI XCTest 的 `swipeDown` 改为 `swipeUp` 并修订诊断说明，App 业务展示代码保持不变；待新的构建模式选择及云端完整验收后再补最终 IPA 校验回执。
+版本为 `2.0 (25)`，build24 保持原样。R5–R10 均按各次已选模式执行完整 UI 验收。R5 Actions run `48120811749` 的核心回归、模拟器准备和 UI 编译通过；两字号 XCTest 分别暴露预检高度测试使用错误 AX 外框、日志复制反馈未重置。R6 run `48130820147` 的核心回归、模拟器准备和 UI 编译通过；两字号 UI 用例因默认日志查询误命中旧记录、XXXL 静态文本误用 `isHittable` 而失败，Release 未执行。R7 run `48140270137` 的核心回归、模拟器准备和 UI 编译成功；两字号用例最终失败于启动日志的 `isHittable` 断言，Release 未执行。R8 run `48152193716` 在 XCTest Runner 初始化阶段因 AX 通知超时失败，未进入任何 UI 用例和 Release 阶段。R9 run `48159773345` 两字号在有界向下搜索后的启动行可见性断言失败；R10 run `48193875466` 默认首屏等待超时、XXXL 向上搜索后仍在尾部，均跳过 Release。R11 只调整 UI 测试的首次就绪等待、双向短拖动搜索及诊断记录，并修订证据说明；冻结候选须先选择新的构建模式，再运行相应云端流程，当前尚未生成 build25 IPA。
