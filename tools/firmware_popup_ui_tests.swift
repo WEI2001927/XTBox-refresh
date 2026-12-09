@@ -308,8 +308,10 @@ final class FirmwarePopupUITests: XCTestCase {
                 && logFrame.minY < viewport.maxY - 1
         }
         if !startupLogIntersectsViewport() {
+            // The list begins at offset 0 with the catalog event first; advance through later
+            // rows by moving the content upward until the startup event intersects the viewport.
             for _ in 0..<8 {
-                summary.swipeDown(velocity: .slow)
+                summary.swipeUp(velocity: .slow)
                 if startupLogIntersectsViewport() { break }
             }
         }
