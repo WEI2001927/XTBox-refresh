@@ -272,16 +272,25 @@ final class FirmwarePopupUITests: XCTestCase {
                 && !panel.exists && !mode.exists && !summary.exists && !export.exists && !copy.exists
         }
         XCTAssertTrue(disclosure.label.contains("运行日志"))
+        XCTAssertTrue(disclosure.label.contains("已选择内置固件：稳定版"),
+                      "Collapsed preview accessibility label must expose the latest real firmware-selection event")
+        try require("Collapsed runtime logs expose the latest event in a preview-sized card") {
+            // 默认字号显示两行预览，入口因此至少 96 pt；辅助功能字号不插预览块，沿用 44 pt 点击底线。
+            let minimumHeight: CGFloat = self.variant == "default" ? 96 : 44
+            return disclosure.exists && disclosure.frame.width > 0
+                && disclosure.frame.height >= minimumHeight
+                && disclosure.label.contains("已选择内置固件：稳定版")
+        }
         XCTAssertFalse(app.buttons["diagnostics.drawer"].exists)
         XCTAssertFalse(app.buttons["日志"].exists)
-        capture("firmware-log-collapsed")
+        capture("firmware-log-collapsed-preview")
 
         disclosure.tap()
-        try require("Runtime log panel opens on the firmware page while the warning and dock stay visible") {
+        try require("Runtime log panel opens as a solid overlay while preserving the selection row, warning, and dock") {
             (disclosure.value as? String)?.contains("已展开") == true
                 && panel.exists && mode.exists && mode.buttons["简洁"].isSelected
                 && export.exists && export.isHittable && copy.exists && copy.isHittable
-                && selection.isHittable && options.isHittable
+                && selection.isHittable && !options.exists
                 && warning.isHittable && self.app.buttons["诊断"].isHittable
         }
         try require("Runtime log timeline retains a readable viewport at this text size") {
@@ -295,11 +304,16 @@ final class FirmwarePopupUITests: XCTestCase {
                 && logFrame.maxY > viewport.minY + 1
                 && logFrame.minY < viewport.maxY - 1
         }
+        let availableLogRegion = (warning.frame.minY - 8) - (selection.frame.maxY + 8)
+        try require("Expanded runtime log panel fills at least 98% of the available solid-card region") {
+            availableLogRegion > 0
+                && panel.frame.height >= availableLogRegion * 0.98
+                && panel.frame.minY >= selection.frame.maxY + 7
+                && panel.frame.maxY <= warning.frame.minY - 7
+        }
         XCTAssertLessThan(mode.frame.minY, disclosure.frame.minY)
         XCTAssertLessThan(selection.frame.maxY, panel.frame.minY,
                           "The log panel begins below the firmware selection row")
-        XCTAssertLessThanOrEqual(panel.frame.maxY, options.frame.minY,
-                                 "The overlay stays above flash options, progress, consent, and start controls")
         XCTAssertLessThan(panel.frame.maxY, warning.frame.minY,
                           "The persistent firmware interruption warning remains visible")
         XCTAssertLessThanOrEqual(disclosure.frame.maxY, self.app.buttons["固件"].frame.minY + 1,

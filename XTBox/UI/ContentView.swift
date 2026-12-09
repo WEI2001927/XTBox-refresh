@@ -56,7 +56,8 @@ private enum AppLayout {
     static let minimumHitSize: CGFloat = 44
     static let diagnosticGap: CGFloat = 6
     static let diagnosticFieldCount: CGFloat = 11
-    static let logDisclosureMinHeight: CGFloat = 56
+    static let logDisclosureMinHeight: CGFloat = 96
+    static let logDisclosureCompactMinHeight: CGFloat = 56
     static let firmwareListHeight: CGFloat = 288
 }
 
@@ -1028,11 +1029,12 @@ struct ContentView: View {
 
     private var firmwareSection: some View {
         let activePopup = fwPopup
+        let coveredPopup = activePopup ?? (logPanelOpen ? FirmwarePopup.selection : nil)
         return VStack(spacing: 8) {
             Card(title: "选择固件与刷写", badge: otaStatusText, fillsHeight: true) {
                 VStack(alignment: .leading, spacing: 10) {
                     fwSelectRow
-                    fwFixedArea(activePopup: activePopup)
+                    fwFixedArea(activePopup: coveredPopup)
 
                     // 提醒保留完整高度；上方操作区固定排布。
                     Text("刷写期间不支持中止 —— 中途断电或退出会写坏固件。请保持前台等它跑完。")
@@ -1074,17 +1076,19 @@ struct ContentView: View {
 
                     if logPanelOpen,
                        let selection = anchors[.trigger(.selection)],
-                       let operation = anchors[.operation] {
+                       let reminder = anchors[.reminder] {
                         let top = geometry[selection].maxY + 8
-                        let bottom = geometry[operation].minY - 4
+                        let bottom = geometry[reminder].minY - 8
                         let regionHeight = max(0, bottom - top)
                         let height = min(regionHeight, logPanelHeight(in: regionHeight))
                         let compact = usesCompactLogPanelLayout(for: height)
                         if height > 0 {
                             logPanel(compact: compact)
                                 .frame(width: max(0, geometry.size.width - AppLayout.cardInset * 2), height: height)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: -4)
-                                .transition(drawerTransition(from: .bottom))
+                                .transition(logPanelTransition)
                                 .position(x: geometry.size.width / 2, y: bottom - height / 2)
                                 .zIndex(2)
                         }
@@ -1144,6 +1148,10 @@ struct ContentView: View {
 
     private var drawerAnimation: Animation? {
         reduceMotion ? nil : .easeInOut(duration: 0.20)
+    }
+
+    private var logPanelTransition: AnyTransition {
+        reduceMotion ? .identity : .move(edge: .bottom)
     }
 
     private func drawerTransition(from edge: Edge) -> AnyTransition {
@@ -1795,7 +1803,9 @@ struct ContentView: View {
     }
 
     private var logDisclosure: some View {
-        Button {
+        let latest = ble.logStore.entries.last
+        let latestMessage = latest?.message ?? "暂无关键事件。连接盒子后，这里会记录连接、操作结果和异常。"
+        return Button {
             let opening = !logPanelOpen
             if opening {
                 followLog = true
@@ -1804,34 +1814,81 @@ struct ContentView: View {
             hasCopiedLog = false
             withAnimation(drawerAnimation) { logPanelOpen = opening }
         } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("运行日志")
-                        .appFont(15, weight: .semibold)
-                        .foregroundStyle(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(logSummaryCountText)
-                        .appFont(12)
-                        .foregroundStyle(Theme.dim)
-                        .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("运行日志")
+                            .appFont(15, weight: .semibold)
+                            .foregroundStyle(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(logSummaryCountText)
+                            .appFont(12)
+                            .foregroundStyle(Theme.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 2)
+                    Label(logPanelOpen ? "收起" : "展开",
+                          systemImage: logPanelOpen ? "chevron.down" : "chevron.up")
+                        .appFont(13, weight: .semibold)
+                        .foregroundStyle(Theme.accent2)
+                        .fixedSize()
                 }
-                Spacer(minLength: 2)
-                Label(logPanelOpen ? "收起" : "展开",
-                      systemImage: logPanelOpen ? "chevron.down" : "chevron.up")
-                    .appFont(13, weight: .semibold)
-                    .foregroundStyle(Theme.accent2)
-                    .fixedSize()
+
+                // 辅助功能字号下不插入预览块：优先保证固件操作区不被挤掉，
+                // 最新事件仍由下方的 accessibilityLabel 播报。
+                if !logPanelOpen && !logDynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let latest {
+                            HStack(spacing: 8) {
+                                logTimestamp(latest)
+                                logLevelLabel(latest.level)
+                                Spacer(minLength: 0)
+                                if latest.repetitions > 1 {
+                                    Text("×\(latest.repetitions)")
+                                        .appFont(11, weight: .medium)
+                                        .foregroundStyle(Theme.dim)
+                                }
+                            }
+                            Text(latest.message)
+                                .appFont(12, weight: latest.level == .warning || latest.level == .error ? .medium : .regular)
+                                .foregroundStyle(Theme.textBody)
+                                .lineLimit(2)
+                                .truncationMode(.tail)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("log.preview.message")
+                        } else {
+                            Text(latestMessage)
+                                .appFont(12)
+                                .foregroundStyle(Theme.dim)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("log.preview.message")
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("log.preview")
+                }
             }
             .padding(.horizontal, AppLayout.cardInset)
-            .padding(.vertical, 7)
-            .frame(minHeight: AppLayout.logDisclosureMinHeight)
+            .padding(.vertical, 8)
+            .frame(minHeight: logDynamicTypeSize.isAccessibilitySize
+                   ? AppLayout.logDisclosureCompactMinHeight
+                   : AppLayout.logDisclosureMinHeight,
+                   alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card2))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.lineSoft, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("log.disclosure")
-        .accessibilityLabel("运行日志")
+        .accessibilityLabel(logPanelOpen ? "运行日志" : "运行日志，最新：\(latestMessage)")
         .accessibilityValue(logSummaryCountText + (logPanelOpen ? "，已展开" : "，已收起"))
         .accessibilityHint(logPanelOpen ? "收起运行日志" : "在固件页底部向上展开运行日志")
         .accessibilitySortPriority(logPanelOpen ? 1 : 0)
@@ -1843,6 +1900,7 @@ struct ContentView: View {
             + 16 // 一行模式说明
             + 50 // 默认字号的最小时间线视口
             + 3 * 8 // 四个标准布局分区之间的间距
+            + (otaBusy ? 44 : 0) // 刷写时面板内的进度行
             + 4 // 描边与布局取整余量
         return logUsesCompactLayout || height < standardMinimumHeight
     }
@@ -1852,10 +1910,8 @@ struct ContentView: View {
     }
 
     private func logPanelHeight(in availableHeight: CGFloat) -> CGFloat {
-        let largeText = logUsesCompactLayout || logDynamicTypeSize.isAccessibilitySize
-        let fraction: CGFloat = largeText ? 0.88 : 0.72
-        let preferredMinimum: CGFloat = largeText ? 440 : 360
-        return min(max(0, availableHeight - 4), max(preferredMinimum, availableHeight * fraction))
+        // 面板使用选择入口到常显警示之间的全部空间；两端各由锚点留出 8 pt 间隔。
+        return max(0, availableHeight)
     }
 
     private func logPanel(compact: Bool) -> some View {
@@ -1871,6 +1927,21 @@ struct ContentView: View {
             .accessibilityHint("简洁显示关键事件，详细显示最近的原始数据；切换模式恢复跟随最新日志")
             .onChange(of: logMode) { _ in followLog = true }
             .layoutPriority(1)
+
+            if otaBusy {
+                // 面板铺满操作区后会遮住刷写进度，这里补一份同源进度。
+                HStack(spacing: 8) {
+                    ProgressView(value: engine.otaProgress)
+                        .tint(Theme.accent)
+                        .accessibilityLabel("固件刷写进度")
+                    if !compact {
+                        Text(otaStatusText)
+                            .appFont(12, weight: .medium, design: .monospaced)
+                            .foregroundStyle(Theme.accent2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
 
             if !compact {
                 logModeNotice
