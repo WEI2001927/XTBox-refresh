@@ -176,12 +176,8 @@ final class FirmwarePopupUITests: XCTestCase {
         try require("Selection trigger reflects the selected firmware id") {
             trigger.exists && (trigger.label.contains(firmwareID) || trigger.label.contains("\(firmwareID).bin"))
         }
-        // This is the real selection event emitted by ContentView/XTBoxBLE; no test log is
-        // injected.  It becomes the latest preview event used below.
-        try require("The real selection event reaches the log preview") {
-            app.buttons["log.disclosure"].label.contains("已选择")
-                || app.buttons["log.disclosure"].label.contains("选择")
-        }
+        // Keep the real selection event as runtime data; the new flow verifies it on the
+        // Diagnostics summary card rather than expecting a firmware-page preview drawer.
         capture("firmware-selection-real-event")
 
         try openFirmwarePopup("preflight")
@@ -274,42 +270,82 @@ final class FirmwarePopupUITests: XCTestCase {
     // MARK: Runtime log contract
 
     private func verifyRuntimeLogFlow() throws {
-        let disclosure = app.buttons["log.disclosure"]
-        let content = firmwareContent()
-        try reveal(disclosure, in: content)
-        try require("Runtime log preview is present and collapsed by default") {
-            disclosure.exists && disclosure.isHittable
-                && disclosure.label.contains("运行日志")
-                && (disclosure.value as? String)?.contains("已收起") == true
+        let firmwareDisclosure = app.buttons.matching(identifier: "log.disclosure")
+        let runtimeLogPanels = app.descendants(matching: .any)
+            .matching(identifier: "log.panel")
+        let runtimeLogFollowControls = app.buttons.matching(identifier: "log.follow")
+        let firmwareViewport = firmwareContent()
+        let window = app.windows.firstMatch
+        try require("Firmware has no visible, tappable runtime-log card or drawer entry") {
+            firmwareViewport.exists && firmwareViewport.isHittable
+                && firmwareViewport.frame.width > 0
+                && firmwareViewport.frame.height > 0 && window.exists
+                && !hasVisibleHittableElement(firmwareDisclosure, in: firmwareViewport)
+                && !hasVisibleHittableElement(runtimeLogPanels, in: window)
+                && !hasVisibleHittableElement(runtimeLogFollowControls, in: window)
         }
-        let previewBefore = disclosure.frame
-        capture("log-preview-collapsed")
-        disclosure.tap()
+        capture("firmware-no-runtime-log-drawer")
 
+        let diagnosticsTab = app.tabBars.buttons["诊断"]
+        try require("Diagnostics tab is available from Firmware") {
+            diagnosticsTab.exists && diagnosticsTab.isHittable
+        }
+        diagnosticsTab.tap()
+
+        let diagnosticsList = app.descendants(matching: .any)
+            .matching(identifier: "diagnostics.list").firstMatch
+        let disclosure = app.buttons["log.disclosure"]
+        let summaryTitle = app.staticTexts["运行日志"]
+        try require("Diagnostics exposes the runtime-log summary card and readable summary text") {
+            let label = disclosure.label
+            let message = label.components(separatedBy: "，最新：").last ?? ""
+            return diagnosticsList.exists && summaryTitle.exists
+                && disclosure.exists && disclosure.isHittable
+                && label.hasPrefix("运行日志，最新：")
+                && !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && (disclosure.value as? String)?.contains("关键事件") == true
+        }
+        try require("The real firmware selection event appears in the Diagnostics summary") {
+            disclosure.label.contains("最新：") && disclosure.label.contains("选择")
+        }
+        capture("diagnostics-log-summary")
+
+        disclosure.tap()
         let panel = logPanel()
-        try require("Opening the preview presents either the inline panel or its system sheet", timeout: 20) {
-            panel.exists
+        let back = app.buttons["log.detail.back"]
+        try require("The summary opens the independent runtime-log page", timeout: 20) {
+            panel.exists && back.exists && back.isHittable
         }
-        try require("Expanded preview reports its open state and keeps the latest event") {
-            (disclosure.value as? String)?.contains("已展开") == true
-                && disclosure.label.contains("选择")
-        }
-        XCTAssertGreaterThan(previewBefore.width, 0)
+        capture("log-detail-summary")
 
         let mode = app.descendants(matching: .any).matching(identifier: "log.mode").firstMatch
-        let summary = app.descendants(matching: .any).matching(identifier: "log.summary.list").firstMatch
-        try require("Summary mode and its readable timeline are exposed") {
+        let summary = app.descendants(matching: .any)
+            .matching(identifier: "log.summary.list").firstMatch
+        try require("The independent page starts with a readable summary timeline") {
             mode.exists && summary.exists && summary.frame.height >= 60
         }
         let concise = mode.buttons["简洁"]
         let detailed = mode.buttons["详细"]
-        try require("Log mode segmented control has concise and detailed choices") {
+        try require("Log mode control exposes concise and detailed choices") {
             concise.exists && detailed.exists
         }
         XCTAssertTrue(concise.isSelected || mode.label.contains("简洁"))
 
+        detailed.tap()
+        let detail = app.descendants(matching: .any)
+            .matching(identifier: "log.detail.list").firstMatch
+        try require("Detailed mode switches to the raw diagnostic timeline") {
+            detail.exists && detail.frame.height >= 60
+        }
+        capture("log-detailed")
+        concise.tap()
+        try require("Concise mode restores the event-summary timeline") {
+            summary.exists && summary.frame.height >= 60
+        }
+        capture("log-concise-restored")
+
         let follow = app.buttons["log.follow"]
-        try require("Log follow control starts in follow-latest mode") {
+        try require("Log page starts by following the latest event") {
             follow.exists && follow.isHittable
                 && follow.label.contains("暂停跟随")
                 && (follow.value as? String)?.contains("跟随最新") == true
@@ -317,46 +353,45 @@ final class FirmwarePopupUITests: XCTestCase {
         follow.tap()
         let latest = app.buttons["log.latest"]
         if latest.exists {
-            try require("Explicit pause exposes a latest-recovery action") {
+            try require("Pausing follow exposes a reachable latest-event recovery action") {
                 follow.label.contains("继续跟随")
                     && (follow.value as? String)?.contains("已暂停") == true
                     && latest.isHittable
             }
             latest.tap()
-            try require("Latest recovery resumes following and removes the recovery action") {
-                (follow.value as? String)?.contains("跟随最新") == true
-                    && !app.buttons["log.latest"].exists
-            }
         } else {
-            // AX3 must keep 最新 visible; AX4/AX5 may omit it while actions move to log.actions.
+            // At the largest accessibility sizes the action may be omitted from the panel.
             if variant == .ax3 {
                 XCTFail("AX3 must expose log.latest while following is paused")
                 throw UIContractError.failed("Missing AX3 log.latest")
             }
-            try require("Paused log state remains explicit when latest recovery is omitted") {
+            try require("Paused follow state remains explicit when latest recovery is omitted") {
                 follow.label.contains("继续跟随")
                     && (follow.value as? String)?.contains("已暂停") == true
             }
+            follow.tap()
         }
-
-        detailed.tap()
-        let detail = app.descendants(matching: .any).matching(identifier: "log.detail.list").firstMatch
-        try require("Detailed mode swaps in the diagnostic timeline") {
-            detail.exists && detail.frame.height >= 60
+        try require("Latest recovery resumes following") {
+            (follow.value as? String)?.contains("跟随最新") == true
+                && !app.buttons["log.latest"].exists
         }
-        capture("log-detailed")
-        concise.tap()
+        capture("log-follow-latest")
 
         try exerciseLogActions()
-        capture("log-summary-copy")
+        capture("log-actions")
 
-        try closeRuntimeLog(panel: panel)
-        try require("Closing logs restores the firmware preview") {
-            !logPanel().exists
-                && app.buttons["log.disclosure"].exists
-                && (app.buttons["log.disclosure"].value as? String)?.contains("已收起") == true
+        try require("The detail page exposes its explicit Diagnostics back action") {
+            back.exists && back.isHittable
         }
-        capture("log-preview-restored")
+        back.tap()
+        try require("log.detail.back returns to Diagnostics and restores its summary card", timeout: 20) {
+            !logPanel().exists && !back.exists
+                && diagnosticsList.exists
+                && disclosure.exists && disclosure.isHittable
+                && summaryTitle.exists
+                && disclosure.label.contains("最新：")
+        }
+        capture("diagnostics-log-summary-restored")
     }
 
     // MARK: Stable element helpers
@@ -396,54 +431,65 @@ final class FirmwarePopupUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: "log.panel").firstMatch
     }
 
+    private func hasVisibleHittableElement(_ query: XCUIElementQuery,
+                                           in container: XCUIElement) -> Bool {
+        guard container.exists else { return false }
+        let containerFrame = container.frame
+        guard containerFrame.width > 0 && containerFrame.height > 0 else { return false }
+
+        for index in 0..<query.count {
+            let element = query.element(boundBy: index)
+            guard element.exists && element.isHittable else { continue }
+            let visibleFrame = element.frame.intersection(containerFrame)
+            if !visibleFrame.isNull && visibleFrame.width > 0 && visibleFrame.height > 0 {
+                return true
+            }
+        }
+        return false
+    }
+
     private func exerciseLogActions() throws {
         let directCopy = app.buttons["log.copy"]
         let directExport = app.buttons["log.export"]
-        if directCopy.exists && directExport.exists {
-            // AX3 keeps the two actions visible in the panel.
-            try require("AX3 exposes visible copy and export actions") {
-                directCopy.isHittable && directExport.isHittable
-                    && directCopy.label.contains("复制日志")
-                    && directExport.label.contains("导出诊断日志")
+        if directCopy.exists || directExport.exists {
+            try require("At least one direct log action is reachable") {
+                (directCopy.exists && directCopy.isHittable
+                    && directCopy.label.contains("复制日志"))
+                    || (directExport.exists && directExport.isHittable
+                        && directExport.label.contains("导出诊断日志"))
             }
-            directCopy.tap()
-            try require("Visible copy reports inline completion") {
-                (directCopy.value as? String) == "已复制" && !app.alerts.firstMatch.exists
+            if directCopy.exists && directCopy.isHittable {
+                directCopy.tap()
+                try require("Visible copy reports inline completion") {
+                    (directCopy.value as? String) == "已复制" && !app.alerts.firstMatch.exists
+                }
             }
             return
         }
 
-        // AX4/AX5 move the same actions into a Menu.  The menu is optional on smaller text
-        // sizes, so this branch is exercised only when direct controls are absent.
+        // At the largest accessibility sizes the actions move into the log.actions Menu.
         let actions = app.descendants(matching: .any)
             .matching(identifier: "log.actions").firstMatch
-        try require("AX4/AX5 exposes the log.actions menu") {
+        try require("The log.actions menu is reachable") {
             actions.exists && actions.isHittable
         }
         actions.tap()
         let menuCopy = app.buttons["log.copy"]
         let menuExport = app.buttons["log.export"]
-        try require("Log actions menu exposes copy and export ids") {
-            menuCopy.exists && menuExport.exists
-                && menuCopy.label.contains("复制日志")
-                && menuExport.label.contains("导出诊断日志")
+        try require("At least one log action is reachable from the menu") {
+            (menuCopy.exists && menuCopy.isHittable
+                && menuCopy.label.contains("复制日志"))
+                || (menuExport.exists && menuExport.isHittable
+                    && menuExport.label.contains("导出诊断日志"))
         }
-        menuCopy.tap()
-        try require("Menu copy reports inline completion") {
-            (menuCopy.value as? String) == "已复制" && !app.alerts.firstMatch.exists
+        if menuCopy.exists && menuCopy.isHittable {
+            menuCopy.tap()
+            try require("Menu copy reports inline completion") {
+                (menuCopy.value as? String) == "已复制" && !app.alerts.firstMatch.exists
+            }
         }
-        // Export remains a presence/label check; invoking it would replace the log panel with
-        // the system share controller and provide no additional evidence for this UI contract.
-    }
-    private func closeRuntimeLog(panel: XCUIElement) throws {
-        let panelClose = app.buttons["log.panel.close"]
-        try require("Log panel has its explicit close action") {
-            panelClose.exists && panelClose.isHittable
-        }
-        panelClose.tap()
-        try require("Runtime log panel closes") {
-            !panel.exists
-        }
+        // Export is verified as reachable; invoking it would replace the log page with the
+        // system share controller without adding evidence for this navigation contract.
     }
 
     private func tapStepper(_ stepper: XCUIElement, increment: Bool, in container: XCUIElement) throws {

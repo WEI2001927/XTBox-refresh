@@ -191,7 +191,7 @@ struct ContentView: View {
     }
 
     private enum SheetRoute: String, Identifiable {
-        case selection, preflight, options, file, share, logs
+        case selection, preflight, options, file, share
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -200,12 +200,10 @@ struct ContentView: View {
             case .options: return "刷写参数"
             case .file: return "导入固件"
             case .share: return "导出日志"
-            case .logs: return "运行日志"
             }
         }
     }
 
-    private enum LogPresentation: Equatable { case closed, inline, sheet }
     private struct SwitchItem: Identifiable {
         let id: String
         let label: String
@@ -230,11 +228,8 @@ struct ContentView: View {
     @State private var logExportErrorMessage = ""
     @State private var showLogExportError = false
     @State private var showV3FirmwareConfirmation = false
-    @State private var logPresentation: LogPresentation = .closed
-    @State private var logDragOrigin: Bool?
-    @State private var logDragOffset: CGFloat = 0
-    @State private var logAvailableHeight: CGFloat = 0
-    @State private var logNeedsSheet = false
+    @State private var logDetailPresented = false
+    @State private var openLogAfterTabChange = false
     @State private var followLog = true
     @State private var logScrollRequest = 0
     @State private var logUserDragging = false
@@ -242,8 +237,6 @@ struct ContentView: View {
     @State private var logExplicitPause = false
     @State private var hasCopiedLog = false
     @State private var logMode: LogDisplayMode = .summary
-    @AccessibilityFocusState private var logCloseFocused: Bool
-    @AccessibilityFocusState private var logDisclosureFocused: Bool
 
     private enum LogDisplayMode: String, CaseIterable, Identifiable {
         case summary = "简洁", detailed = "详细"
@@ -283,8 +276,11 @@ struct ContentView: View {
             for firmware in engine.bundledFirmware { cachePreflight(firmware) }
             scanLocalFirmware()
         }
-        .onChange(of: tab) { _ in
-            closeLogs(animated: false)
+        .onChange(of: tab) { newTab in
+            if newTab == .log && openLogAfterTabChange {
+                openLogAfterTabChange = false
+                logDetailPresented = true
+            }
             sheet = nil
             pendingSheet = nil
             showV3FirmwareConfirmation = false
@@ -320,15 +316,55 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
     private func page<Content: View>(_ current: DockTab,
-                                    @ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            pageHeader(current)
-            content()
-                .frame(maxWidth: AppLayout.maximumWidth)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                     @ViewBuilder content: () -> Content) -> some View {
+        if current == .log {
+            NavigationView {
+                ZStack {
+                    VStack(spacing: 0) {
+                        pageHeader(current)
+                        content()
+                            .frame(maxWidth: AppLayout.maximumWidth)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    .navigationBarTitle("诊断", displayMode: .inline)
+                    .navigationBarHidden(true)
+                    NavigationLink(destination: runtimeLogPage, isActive: $logDetailPresented) {
+                        EmptyView()
+                    }
+                    .hidden()
+                    .accessibilityHidden(true)
+                }
+                .background(Theme.bg.ignoresSafeArea())
+            }
+            .navigationViewStyle(.stack)
+        } else {
+            VStack(spacing: 0) {
+                pageHeader(current)
+                content()
+                    .frame(maxWidth: AppLayout.maximumWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            .background(Theme.bg.ignoresSafeArea())
         }
-        .background(Theme.bg.ignoresSafeArea())
+    }
+
+    private var runtimeLogPage: some View {
+        logPanel(active: true)
+            .padding(.horizontal, AppLayout.pageInset)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationBarTitle("运行日志", displayMode: .inline)
+            .navigationBarBackButtonHidden(true)
+            .navigationBarItems(leading: Button {
+                closeRuntimeLog()
+            } label: {
+                Label("诊断", systemImage: "chevron.left")
+            }
+            .accessibilityIdentifier("log.detail.back"))
+            .navigationBarHidden(false)
     }
 
     private func pageHeader(_ current: DockTab) -> some View {
@@ -591,35 +627,18 @@ struct ContentView: View {
                             firmwareSummary
                             firmwareOperations
                             flashWarning
-                            logDisclosure
                         }
                         .padding(.bottom, 8)
                     }
                     .accessibilityIdentifier("firmware.content")
                 } else {
                     firmwareSummary
-                    GeometryReader { viewport in
-                        ZStack(alignment: .bottom) {
-                            ScrollView { firmwareOperations.padding(.bottom, 8) }
-                                .accessibilityIdentifier("firmware.content")
-                                .allowsHitTesting(!logCoversOperations)
-                                .accessibilityHidden(logCoversOperations)
-                            inlineLogStage(height: viewport.size.height)
-                        }
-                        .onAppear { updateLogViewport(viewport.size.height) }
-                        .onChange(of: viewport.size.height) { updateLogViewport($0) }
-                        .onChange(of: otaBusy) { _ in updateLogViewport(viewport.size.height) }
-                    }
+                    ScrollView { firmwareOperations.padding(.bottom, 8) }
+                        .accessibilityIdentifier("firmware.content")
                     flashWarning
-                    logDisclosure
                 }
             }
             .padding(.horizontal, AppLayout.pageInset).padding(.bottom, 12)
-            .onAppear { logNeedsSheet = compact }
-            .onChange(of: compact) { newValue in
-                closeLogs(animated: false)
-                logNeedsSheet = newValue
-            }
         }
     }
 
@@ -664,6 +683,9 @@ struct ContentView: View {
             }
             .buttonStyle(RowButtonStyle())
             .accessibilityIdentifier("firmware.trigger.preflight")
+            if firmware != nil && !result.ok {
+                runtimeLogShortcut("查看预检记录", identifier: "firmware.preflight.view-logs")
+            }
             Divider().overlay(Theme.line)
             Button { present(.options) } label: {
                 disclosureRow("刷写参数", detail: "每包重试 \(engine.flashRetries) 次 · 包间延时 \(engine.flashGapMs) ms",
@@ -682,6 +704,9 @@ struct ContentView: View {
                             symbol: engine.otaFailed ? "exclamationmark.triangle.fill" : "info.circle",
                             color: engine.otaFailed ? Theme.err : Theme.textBody)
                     .accessibilityIdentifier("firmware.result")
+                if engine.otaFailed {
+                    runtimeLogShortcut("查看运行日志", identifier: "firmware.view-logs")
+                }
             }
             if otaBusy {
                 ProgressView(value: engine.otaProgress).tint(Theme.accent)
@@ -710,6 +735,32 @@ struct ContentView: View {
             }
             Text("刷写时保持前台。完成后盒子会重启并短暂断开，App 将自动重连并刷新状态。")
                 .font(.footnote).foregroundStyle(Theme.dim)
+        }
+    }
+
+    private func runtimeLogShortcut(_ title: String, identifier: String) -> some View {
+        Button {
+            showRuntimeLogsFromContext()
+        } label: {
+            Label(title, systemImage: "list.bullet.rectangle")
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .buttonStyle(RowButtonStyle())
+        .foregroundStyle(Theme.accent)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func showRuntimeLogsFromContext() {
+        hasCopiedLog = false
+        followLog = true
+        logExplicitPause = false
+        logUserDragging = false
+        if tab == .log {
+            logScrollRequest += 1
+            logDetailPresented = true
+        } else {
+            openLogAfterTabChange = true
+            tab = .log
         }
     }
 
@@ -765,16 +816,13 @@ struct ContentView: View {
     private func present(_ route: SheetRoute) {
         if sheet != nil {
             pendingSheet = route
-            if logPresentation != .closed { closeLogs(animated: false) }
             sheet = nil
         } else {
-            if logPresentation != .closed { closeLogs(animated: false) }
             sheet = route
         }
     }
 
     private func sheetDidDismiss() {
-        if logPresentation == .sheet { closeLogs(animated: false) }
         if let next = pendingSheet {
             pendingSheet = nil
             sheet = next
@@ -790,11 +838,6 @@ struct ContentView: View {
             }
         case .share:
             if let shareURL { ShareSheet(items: [shareURL]) }
-        case .logs:
-            logPanel(active: true)
-                .padding(16)
-                .background(Theme.card)
-                .modifier(SheetSizing(fullHeight: true))
         case .selection, .preflight, .options:
             NavigationView {
                 ScrollView {
@@ -1074,7 +1117,7 @@ struct ContentView: View {
         let n = engine.bundledFirmware.count
         let v = engine.bundledVerified
         let check = v == n ? "全部预检通过（长度 / CRC32 / md5t）"
-                           : "预检通过 \(v)/\(n)，不一致项见本页底部「运行日志」"
+                           : "预检通过 \(v)/\(n)，不一致项可前往「诊断」查看运行日志"
         return "共 \(fwTotalBytes) 字节 · \(n) 个\(check)"
     }
 
@@ -1124,150 +1167,76 @@ struct ContentView: View {
 
     // MARK: - Runtime logs
 
-    private var logPanelOpen: Bool { logPresentation != .closed }
-    private var logCoversOperations: Bool { logPresentation == .inline || logDragOffset > 0 }
-    private var logAnimation: Animation? { reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.92) }
-    private var minimumInlineLogHeight: CGFloat { otaBusy ? 360 : 340 }
     private var extremeLogType: Bool { typeSize >= .accessibility4 }
-
-    private func updateLogViewport(_ height: CGFloat) {
-        logAvailableHeight = height
-        if logPresentation == .inline && height < minimumInlineLogHeight {
-            logDragOffset = 0
-            logDragOrigin = nil
-            logPresentation = .sheet
-            sheet = .logs
-        }
-    }
 
     private var logDisclosure: some View {
         let latest = ble.logStore.entries.last
-        let message = latest?.message ?? "暂无关键事件。连接盒子后记录连接、操作结果和异常。"
-        return Button {
-            if logPanelOpen { closeLogs() } else { openLogs() }
-        } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("运行日志").font(.headline).foregroundStyle(Theme.text)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.up").font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.accent).rotationEffect(.degrees(logPanelOpen ? 180 : 0))
-                }
-                if let latest {
+        let count = ble.logStore.entries.count
+        let message = latest?.message ?? "连接盒子后，这里会记录连接、操作结果和异常。"
+        return Card(title: "运行日志", badge: count == 0 ? "暂无记录" : "\(count) 条") {
+            Button {
+                openRuntimeLogFromDiagnostic()
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(latest.timeText).font(.caption.monospacedDigit()).foregroundStyle(Theme.dim)
-                        Label(latest.level.rawValue, systemImage: logLevelStyle(latest.level).symbol)
-                            .font(.caption).foregroundStyle(logLevelStyle(latest.level).color)
-                        if latest.repetitions > 1 {
-                            Text("×\(latest.repetitions)").font(.caption).foregroundStyle(Theme.dim)
+                        if let latest {
+                            Text(latest.timeText).font(.caption.monospacedDigit()).foregroundStyle(Theme.dim)
+                            Label(latest.level.rawValue, systemImage: logLevelStyle(latest.level).symbol)
+                                .font(.caption).foregroundStyle(logLevelStyle(latest.level).color)
+                            if latest.repetitions > 1 {
+                                Text("×\(latest.repetitions)").font(.caption).foregroundStyle(Theme.dim)
+                            }
+                        } else {
+                            Text("最近事件").font(.footnote).foregroundStyle(Theme.dim)
                         }
+                        Spacer(minLength: 8)
+                        HStack(spacing: 4) {
+                            Text("查看")
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.footnote.weight(.medium)).foregroundStyle(Theme.accent)
                     }
+                    Text(message).font(.callout).foregroundStyle(Theme.textBody)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("log.preview.message")
                 }
-                Text(message).font(.footnote).foregroundStyle(Theme.textBody)
-                    .lineLimit(2).multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("log.preview.message")
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
+            .buttonStyle(RowButtonStyle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("运行日志，最新：\(message)")
+            .accessibilityValue("关键事件 \(count) 条，查看全部")
+            .accessibilityHint("打开完整运行日志")
+            .accessibilityIdentifier("log.disclosure")
         }
-        .buttonStyle(RowButtonStyle())
-        .simultaneousGesture(logDragGesture)
-        .accessibilityLabel("运行日志，最新：\(message)")
-        .accessibilityValue("关键事件 \(ble.logStore.entries.count) 条，\(logPanelOpen ? "已展开" : "已收起")")
-        .accessibilityHint(logPanelOpen ? "收起运行日志" : "查看完整日志")
-        .accessibilityIdentifier("log.disclosure")
-        .accessibilityFocused($logDisclosureFocused)
     }
 
-    private func openLogs() {
+    private func openRuntimeLogFromDiagnostic() {
         hasCopiedLog = false
         followLog = true
         logExplicitPause = false
         logUserDragging = false
-        if logNeedsSheet || logAvailableHeight < minimumInlineLogHeight {
-            logPresentation = .sheet
-            sheet = .logs
-        } else {
-            withAnimation(logAnimation) { logPresentation = .inline; logDragOffset = 0; logDragOrigin = nil }
-        }
         logScrollRequest += 1
+        logDetailPresented = true
     }
 
-    private func closeLogs(animated: Bool = true) {
-        let wasSheet = logPresentation == .sheet
-        withAnimation(animated ? logAnimation : nil) {
-            logPresentation = .closed
-            logDragOffset = 0
-            logDragOrigin = nil
-        }
-        if wasSheet, sheet == .logs { sheet = nil }
+    private func closeRuntimeLog() {
+        logDetailPresented = false
         hasCopiedLog = false
         logUserDragging = false
-        logCloseFocused = false
-        logDisclosureFocused = tab == .firmware
-    }
-
-    private func inlineLogStage(height: CGFloat) -> some View {
-        let base = logPresentation == .inline ? height : 0
-        let shown = min(height, max(0, base + logDragOffset))
-        return ZStack(alignment: .bottom) {
-            logPanel(active: logPresentation == .inline || logDragOffset > 0)
-                .padding(16)
-                .frame(maxWidth: .infinity)
-                .frame(height: height, alignment: .top)
-                .background(Theme.card)
-                .frame(height: shown, alignment: .top)
-                .clipped()
-                .background(Theme.card)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.line, lineWidth: 1))
-                .shadow(color: .black.opacity(shown > 0 ? 0.15 : 0), radius: 10, y: -3)
-                .allowsHitTesting(logPresentation == .inline)
-                .accessibilityHidden(logPresentation != .inline)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    }
-
-    private var logDragGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                guard !reduceMotion, !logNeedsSheet, logAvailableHeight >= minimumInlineLogHeight,
-                      logPresentation != .sheet else { return }
-                if logDragOrigin == nil {
-                    logDragOrigin = logPresentation == .inline
-                    if logPresentation == .closed {
-                        hasCopiedLog = false
-                        followLog = true
-                    }
-                }
-                let base = logDragOrigin == true ? logAvailableHeight : 0
-                let shown = min(logAvailableHeight, max(0, base - value.translation.height))
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) { logDragOffset = shown - base }
-            }
-            .onEnded { value in
-                guard let origin = logDragOrigin else { return }
-                let projected = value.translation.height
-                    + (value.predictedEndTranslation.height - value.translation.height) * 0.25
-                let destination = origin ? projected <= 60 : projected < -60
-                withAnimation(logAnimation) {
-                    logPresentation = destination ? .inline : .closed
-                    logDragOffset = 0
-                    logDragOrigin = nil
-                }
-                if destination { logScrollRequest += 1 }
-                else { logDisclosureFocused = true }
-            }
     }
 
     private func logPanel(active: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                Text("运行日志").font(.headline).foregroundStyle(Theme.text)
-                    .accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("关键事件 · \(ble.logStore.entries.count) 条")
+                        .font(.footnote).foregroundStyle(Theme.dim)
+                    Text("原始记录 · \(min(200, ble.logStore.diagnosticLines.count)) 条")
+                        .font(.caption).foregroundStyle(Theme.dim)
+                }
                 Spacer(minLength: 0)
                 if extremeLogType {
                     Menu {
@@ -1284,21 +1253,8 @@ struct ContentView: View {
                     .accessibilityLabel("日志操作")
                     .accessibilityIdentifier("log.actions")
                 }
-                Button { closeLogs() } label: {
-                    Group {
-                        if extremeLogType { Image(systemName: "chevron.down") }
-                        else { Label("收起", systemImage: "chevron.down") }
-                    }
-                    .font(.footnote.weight(.medium))
-                    .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(RowButtonStyle()).foregroundStyle(Theme.accent)
-                .accessibilityLabel("收起运行日志")
-                .accessibilityIdentifier("log.panel.close")
-                .accessibilityFocused($logCloseFocused)
-                .simultaneousGesture(logDragGesture)
             }
-            .accessibilityIdentifier("log.panel.grip")
+            .accessibilityIdentifier("log.panel.header")
             Picker("日志显示方式", selection: $logMode) {
                 ForEach(LogDisplayMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
             }
@@ -1358,10 +1314,10 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("log.panel")
-        .accessibilityAction(.escape) { closeLogs() }
-        .onAppear { if active { logCloseFocused = true; logScrollRequest += 1 } }
+        .accessibilityAction(.escape) { closeRuntimeLog() }
+        .onAppear { if active { logScrollRequest += 1 } }
         .onChange(of: active) { visible in
-            if visible { logCloseFocused = true; logScrollRequest += 1 }
+            if visible { logScrollRequest += 1 }
         }
     }
 
@@ -1427,9 +1383,9 @@ struct ContentView: View {
     }
 
     private func scrollLogToTail(_ reader: ScrollViewProxy) {
-        guard (logPanelOpen || logDragOffset > 0) && followLog else { return }
+        guard logDetailPresented && followLog else { return }
         DispatchQueue.main.async {
-            guard (logPanelOpen || logDragOffset > 0) && followLog else { return }
+            guard logDetailPresented && followLog else { return }
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { reader.scrollTo("log-tail", anchor: .bottom) }
@@ -1502,9 +1458,10 @@ struct ContentView: View {
                 Card(title: "通信通道") {
                     detailRow("144/0 隐道分页", value: engine.channel == .covert ? "当前通道" : "未使用")
                     detailRow("v5 / 0x82 分页", value: engine.channel == .v5 ? "当前通道" : "未使用")
-                    Text("运行日志位于固件页底部，可查看最新事件、复制或导出完整记录。")
+                    Text("收发通道来自当前连接的实际状态读取。")
                         .font(.footnote).foregroundStyle(Theme.dim)
                 }
+                logDisclosure
             }
             .padding(.horizontal, AppLayout.pageInset).padding(.bottom, 20)
         }
