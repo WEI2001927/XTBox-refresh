@@ -254,12 +254,12 @@ struct SwitchSyncRegression {
         assertions += 1
         if !condition() { throw XTBLEError.unexpected(message) }
     }
-    static func settle(_ condition: () -> Bool) async throws {
+    static func settle(_ condition: () -> Bool, file: String = #fileID, line: UInt = #line) async throws {
         for _ in 0..<10_000 {
             if condition() { return }
             await Task.yield()
         }
-        throw XTBLEError.unexpected("async state did not settle")
+        throw XTBLEError.unexpected("async state did not settle at \(file):\(line)")
     }
     static func connected(_ configure: (XTBoxBLE) -> Void = { _ in }) async throws -> (XTBoxBLE, XTBoxEngine) {
         let ble = XTBoxBLE()
@@ -875,7 +875,8 @@ struct SwitchSyncRegression {
             cases.append("readback_mismatch")
         }
         do {
-            let (ble, engine) = try await connected { $0.deviceFlags = 0x08; $0.failReads = true }
+            let (ble, engine) = try await connected { $0.deviceFlags = 0x08 }
+            ble.failReads = true
             let read = await engine.readState()
             try feedbackCheck(!read, "failed read returned success")
             guard case .failure(_) = engine.stateFeedback else {
