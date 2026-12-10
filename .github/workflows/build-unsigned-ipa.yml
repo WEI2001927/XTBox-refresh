@@ -121,10 +121,17 @@ jobs:
           types = sim_json("list", "devicetypes")["devicetypes"]
           if not any(t["identifier"] == device_type for t in types):
               raise SystemExit("Required iPhone 13 Pro Max device type is missing; no device substitution is permitted")
-          runtimes = [r for r in sim_json("list", "runtimes")["runtimes"]
-                      if r.get("isAvailable", False) and ".SimRuntime.iOS-" in r["identifier"]]
+          sdk_version = subprocess.check_output(
+              ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
+          ).strip()
+          sdk_release = tuple(int(n) for n in sdk_version.split(".")[:2])
+          available_runtimes = [r for r in sim_json("list", "runtimes")["runtimes"]
+                                if r.get("isAvailable", False) and ".SimRuntime.iOS-" in r["identifier"]]
+          runtimes = [r for r in available_runtimes
+                      if tuple(int(n) for n in r["version"].split(".")[:2]) == sdk_release]
           if not runtimes:
-              raise SystemExit("No available iOS simulator runtime; install an iOS runtime before testing")
+              available = ", ".join(r["version"] for r in available_runtimes)
+              raise SystemExit(f"No iOS runtime matching active simulator SDK {sdk_version}; available: {available}")
           runtime = max(runtimes, key=lambda r: tuple(int(n) for n in re.findall(r"\d+", r["version"])))
           devices = sim_json("list", "devices", "available")["devices"].get(runtime["identifier"], [])
           matches = [d for d in devices if d.get("deviceTypeIdentifier") == device_type]
@@ -138,7 +145,8 @@ jobs:
                                               runtime["identifier"]], text=True).strip()
               state = "Shutdown"
           Path("check/firmware-ui-simulator.json").write_text(json.dumps({
-              "device_type": device_type, "udid": udid, "runtime": runtime, "created": created
+              "device_type": device_type, "udid": udid, "runtime": runtime, "created": created,
+              "simulator_sdk_version": sdk_version, "runtime_policy": "match-active-sdk-major-minor"
           }, indent=2) + "\n")
           with open(os.environ["GITHUB_ENV"], "a") as env:
               env.write("FIRMWARE_UI_SIMULATOR_UDID=" + udid + "\n")
@@ -246,7 +254,8 @@ jobs:
         if: ${{ always() && inputs.build_mode == 'full' }}
         run: |
           set -euo pipefail
-          mkdir -p check/firmware-ui-screenshots check/ui-attachments
+          mkdir -p check/firmware-ui-screenshots check/ui-attachments check/ui-test-config
+          cp build-ui/Build/Products/*.xctestrun check/ui-test-config/ || true
           xcrun simctl list devices -j > check/firmware-ui-screenshots/devices.json || true
           if [ -n "${FIRMWARE_UI_SIMULATOR_UDID:-}" ]; then
             xcrun simctl io "$FIRMWARE_UI_SIMULATOR_UDID" screenshot \
@@ -257,6 +266,10 @@ jobs:
               output="check/ui-attachments/$(basename "$result" .xcresult)"
               mkdir -p "$output"
               xcrun xcresulttool export attachments --path "$result" --output-path "$output" || true
+              xcrun xcresulttool get test-results summary --path "$result" \
+                > "check/$(basename "$result" .xcresult)-summary.json" || true
+              xcrun xcresulttool export diagnostics --path "$result" \
+                --output-path "check/ui-diagnostics/$(basename "$result" .xcresult)" || true
             fi
           done
 
@@ -275,6 +288,9 @@ jobs:
             check/firmware-ui-test.log
             check/firmware-ui-retry-note.txt
             check/firmware-ui-simulator.json
+            check/firmware-ui*-summary.json
+            check/ui-diagnostics/
+            check/ui-test-config/
           if-no-files-found: warn
           retention-days: 30
 
