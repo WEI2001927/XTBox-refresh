@@ -126,6 +126,25 @@ private struct SecondaryButtonStyle: ButtonStyle {
     }
 }
 
+private struct DestructiveButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(enabled ? Theme.err : Theme.dim)
+            .frame(maxWidth: .infinity, minHeight: AppLayout.minimumHitSize)
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(enabled ? Theme.errBg : Theme.card2))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(enabled ? Theme.err.opacity(0.42) : Theme.line, lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .contentShape(Rectangle())
+    }
+}
+
 private struct RowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -516,9 +535,15 @@ struct ContentView: View {
 
     // MARK: - Switches
 
+    private var switchStateLabel: String {
+        if ble.state != .ready { return "未连接" }
+        if engine.isReading { return "正在读取" }
+        return engine.status == nil ? "未读取" : "已读取"
+    }
+
     private var switchesSection: some View {
         ScrollView {
-            VStack(spacing: 20) {
+            VStack(spacing: 16) {
                 if ble.state != .ready {
                     Card(title: "先连接盒子") {
                         Text("连接并同步状态后，可以查看和调整已识别的功能。灰色横线表示状态未知。")
@@ -526,13 +551,55 @@ struct ContentView: View {
                         Button("前往连接") { tab = .link }.buttonStyle(PrimaryButtonStyle())
                     }
                 }
-                Card(title: "功能开关", badge: engine.status == nil ? "状态未同步" : "已同步") {
-                    Text("改动即时写入，结果以盒子回读为准。灰色横线表示状态未知。")
+
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Text("3. 辅助功能开关")
+                            .font(.title3.weight(.bold)).foregroundStyle(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 8)
+                        Text(switchStateLabel)
+                            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.dim)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(Capsule().fill(Theme.card2))
+                            .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                            .accessibilityIdentifier("switch-state-badge")
+                    }
+
+                    Label {
+                        Text("小特盒子原有功能不受影响；不同车型及车机软件版本可能存在差异，不保证所有车辆的功能均可用。")
+                            .font(.callout.weight(.medium)).foregroundStyle(Theme.textBody)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "lightbulb.fill")
+                            .font(.title3).foregroundStyle(Theme.warn)
+                            .accessibilityHidden(true)
+                    }
+
+                    if typeSize.isAccessibilitySize {
+                        VStack(spacing: 8) {
+                            readSwitchesButton
+                            allOffButton
+                        }
+                    } else {
+                        HStack(spacing: 10) {
+                            readSwitchesButton.layoutPriority(1)
+                            allOffButton.frame(width: 132)
+                        }
+                    }
+
+                    Text("读取状态后再调整开关；写入结果以小特盒子回读为准。")
                         .font(.footnote).foregroundStyle(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
-                    if ble.state == .ready { v3FirmwareControls }
                     feedbackView(engine.stateFeedback, identifier: "switch-state-feedback")
+                    feedbackView(engine.bulkSwitchFeedback, identifier: "switch-all-off-feedback")
                 }
+                .padding(AppLayout.cardInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
+                .accessibilityIdentifier("switches.header-card")
+
                 ForEach(Self.standardSwitchGroups) { group in
                     switchCard(group)
                 }
@@ -543,27 +610,44 @@ struct ContentView: View {
                     ForEach(Self.additionalSwitches) { item in
                         switchCard(SwitchGroup(main: item))
                     }
+                    if ble.state == .ready { v3FirmwareControls }
                 }
                 Text("功能是否实际生效，取决于当前固件和车辆条件。状态已保存不代表已完成实车验证。")
                     .font(.footnote).foregroundStyle(Theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 4)
-                Card(title: "批量操作") {
-                    Text("保留绿灯续行和高速自动暂停的当前状态，关闭其余功能。")
-                        .font(.callout).foregroundStyle(Theme.textBody)
-                    Button(engine.allOffBusy ? "正在关闭…" : "关闭其他功能") {
-                        Task { await engine.allOff() }
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
-                    .accessibilityIdentifier("switch-all-off")
-                    feedbackView(engine.bulkSwitchFeedback, identifier: "switch-all-off-feedback")
-                }
             }
             .padding(.horizontal, AppLayout.pageInset).padding(.bottom, 20)
         }
         .accessibilityIdentifier("switches.content")
+    }
+
+    private var readSwitchesButton: some View {
+        Button {
+            Task { await engine.readState() }
+        } label: {
+            HStack(spacing: 8) {
+                if engine.isReading { ProgressView().tint(.white).controlSize(.small) }
+                Text(engine.isReading ? "正在读取…" : "读取当前开关")
+            }
+            .frame(maxWidth: .infinity, minHeight: AppLayout.minimumHitSize)
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .disabled(ble.state != .ready || deviceOperationBusy || otaBusy)
+        .accessibilityIdentifier("switch-state-refresh")
+    }
+
+    private var allOffButton: some View {
+        Button {
+            Task { await engine.allOff() }
+        } label: {
+            Text(engine.allOffBusy ? "正在关闭…" : "全部关闭")
+                .frame(maxWidth: .infinity, minHeight: AppLayout.minimumHitSize)
+        }
+        .buttonStyle(DestructiveButtonStyle())
+        .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
+        .accessibilityIdentifier("switch-all-off")
     }
 
     private var v3FirmwareControls: some View {
@@ -578,11 +662,6 @@ struct ContentView: View {
                         .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
                         .accessibilityIdentifier("switch-v3-entry")
                 }
-                Button(engine.isReading ? "正在刷新…" : "刷新开关状态") {
-                    Task { await engine.readState() }
-                }
-                .disabled(ble.state != .ready || deviceOperationBusy || otaBusy)
-                .accessibilityIdentifier("switch-state-refresh")
             }
             Text(engine.v3FirmwareConfirmed ? "本次连接的专属固件类型已由你确认。"
                  : "EAP 与召唤需先确认盒子实际安装了专属固件；选择待刷文件不会确认设备能力。")

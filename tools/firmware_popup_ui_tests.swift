@@ -112,9 +112,40 @@ final class FirmwarePopupUITests: XCTestCase {
             }
             tab.tap()
             capture("tab-\(title)")
+            if title == "开关" { try verifySwitchesPage() }
         }
     }
 
+    private func verifySwitchesPage() throws {
+        let header = app.descendants(matching: .any)
+            .matching(identifier: "switches.header-card").firstMatch
+        let badge = app.staticTexts["switch-state-badge"]
+        let read = app.buttons["switch-state-refresh"]
+        let allOff = app.buttons["switch-all-off"]
+        let note = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "小特盒子原有功能不受影响")
+        ).firstMatch
+        try require("Switch screen matches the new mirror-style header") {
+            header.exists && badge.exists && read.exists && allOff.exists && note.exists
+        }
+        XCTAssertEqual(read.label, "读取当前开关")
+        XCTAssertEqual(allOff.label, "全部关闭")
+        XCTAssertEqual(badge.label, "未连接")
+        XCTAssertFalse(allOff.isEnabled, "Bulk writes stay disabled while the box is disconnected")
+        capture("switch-header-and-actions")
+
+        let content = app.scrollViews["switches.content"]
+        let eap = app.descendants(matching: .any)
+            .matching(identifier: "switch-card-EAP").firstMatch
+        let summon = app.descendants(matching: .any)
+            .matching(identifier: "switch-card-SUMMON").firstMatch
+        try reveal(eap, in: content)
+        try reveal(summon, in: content)
+        try require("EAP and Summon additions appear in the switch list") {
+            eap.exists && summon.exists
+        }
+        capture("switch-added-eap-summon")
+    }
     private func waitForFirmwareContent() throws {
         let content = firmwareContent()
         try require("Firmware content appears") { content.exists && content.frame.height > 0 }
