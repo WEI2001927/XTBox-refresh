@@ -244,7 +244,9 @@ final class FirmwarePopupUITests: XCTestCase {
         // entire frame to fit in one viewport.
         let initialFrame = notes.frame
         let topFrame = try scrollNotesToHead(notes, in: notesScroll)
+        let headScrollProgress = try scrollProgress(in: notesScroll)
         let tailFrame = try scrollNotesToTail(notes, in: notesScroll)
+        let tailScrollProgress = try scrollProgress(in: notesScroll)
         let viewport = notesScroll.frame
         XCTAssertGreaterThan(initialFrame.width, 0)
         XCTAssertTrue(topFrame.maxY > viewport.minY && topFrame.minY < viewport.maxY,
@@ -252,8 +254,8 @@ final class FirmwarePopupUITests: XCTestCase {
         XCTAssertGreaterThan(tailFrame.width, 0)
         XCTAssertTrue(tailFrame.maxY > viewport.minY && tailFrame.minY < viewport.maxY,
                       "The final part of the full notes Text is reachable in the real sheet ScrollView")
-        XCTAssertNotEqual(topFrame.minY, tailFrame.minY,
-                          "Head and tail geometry must differ after actual scrolling")
+        XCTAssertNotEqual(headScrollProgress, tailScrollProgress,
+                          "The real preflight ScrollView must move between the notes head and tail")
         XCTAssertEqual(notes.label, completeLabel,
                        "Scrolling must not replace the complete static Text accessibility label")
         print("FIRMWARE_NOTES_GEOMETRY variant=\(variant.rawValue) initial=\(initialFrame) top=\(topFrame) tail=\(tailFrame) viewport=\(viewport)")
@@ -562,7 +564,12 @@ final class FirmwarePopupUITests: XCTestCase {
         try require("Preflight notes ScrollView is available") {
             notes.exists && scrollView.exists && scrollView.isHittable
         }
-        for _ in 0..<12 { scrollView.swipeUp(velocity: .slow) }
+        for _ in 0..<12 {
+            let viewport = scrollView.frame
+            let frame = notes.frame
+            if frame.minY >= viewport.minY && frame.minY < viewport.maxY { return frame }
+            scrollView.swipeUp(velocity: .slow)
+        }
         try require("The beginning of firmware notes is visible after real scrolling") {
             let viewport = scrollView.frame
             let frame = notes.frame
@@ -572,13 +579,27 @@ final class FirmwarePopupUITests: XCTestCase {
     }
 
     private func scrollNotesToTail(_ notes: XCUIElement, in scrollView: XCUIElement) throws -> CGRect {
-        for _ in 0..<16 { scrollView.swipeUp(velocity: .slow) }
+        for _ in 0..<16 {
+            let viewport = scrollView.frame
+            let frame = notes.frame
+            if frame.maxY <= viewport.maxY && frame.maxY > viewport.minY { return frame }
+            scrollView.swipeUp(velocity: .slow)
+        }
         try require("The end of firmware notes is visible after real scrolling") {
             let viewport = scrollView.frame
             let frame = notes.frame
-            return frame.maxY > viewport.minY && frame.minY < viewport.maxY
+            return frame.maxY > viewport.minY && frame.maxY <= viewport.maxY
         }
         return notes.frame
+    }
+
+    private func scrollProgress(in scrollView: XCUIElement) throws -> String {
+        let indicators = scrollView.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS[c] %@", "滚动条", "scroll bar"))
+        try require("Preflight exposes its native vertical scroll indicator") {
+            indicators.firstMatch.exists
+        }
+        return (indicators.firstMatch.value as? String) ?? indicators.firstMatch.label
     }
     private func reveal(_ element: XCUIElement, in scrollView: XCUIElement) throws {
         if element.exists && element.isHittable { return }
