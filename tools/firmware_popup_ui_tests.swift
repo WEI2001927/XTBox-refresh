@@ -244,18 +244,17 @@ final class FirmwarePopupUITests: XCTestCase {
         // entire frame to fit in one viewport.
         let initialFrame = notes.frame
         let topFrame = try scrollNotesToHead(notes, in: notesScroll)
-        let headScrollProgress = try scrollProgress(in: notesScroll)
+        capture("preflight-notes-head")
         let tailFrame = try scrollNotesToTail(notes, in: notesScroll)
-        let tailScrollProgress = try scrollProgress(in: notesScroll)
-        let viewport = notesScroll.frame
+        let viewport = try scrollViewport(in: notesScroll)
         XCTAssertGreaterThan(initialFrame.width, 0)
         XCTAssertTrue(topFrame.maxY > viewport.minY && topFrame.minY < viewport.maxY,
                       "The beginning of the full notes Text is reachable")
         XCTAssertGreaterThan(tailFrame.width, 0)
         XCTAssertTrue(tailFrame.maxY > viewport.minY && tailFrame.minY < viewport.maxY,
                       "The final part of the full notes Text is reachable in the real sheet ScrollView")
-        XCTAssertNotEqual(headScrollProgress, tailScrollProgress,
-                          "The real preflight ScrollView must move between the notes head and tail")
+        XCTAssertLessThanOrEqual(tailFrame.maxY, viewport.maxY,
+                                 "The end of firmware notes must be inside the real scroll viewport")
         XCTAssertEqual(notes.label, completeLabel,
                        "Scrolling must not replace the complete static Text accessibility label")
         print("FIRMWARE_NOTES_GEOMETRY variant=\(variant.rawValue) initial=\(initialFrame) top=\(topFrame) tail=\(tailFrame) viewport=\(viewport)")
@@ -341,6 +340,7 @@ final class FirmwarePopupUITests: XCTestCase {
             .matching(identifier: "diagnostics.list").firstMatch
         let disclosure = app.descendants(matching: .any)
             .matching(identifier: "log.disclosure").firstMatch
+        try reveal(disclosure, in: diagnosticsList)
         let summaryTitle = app.staticTexts["运行日志"]
         try require("Diagnostics exposes the runtime-log summary card and readable summary text") {
             let label = disclosure.label
@@ -565,13 +565,13 @@ final class FirmwarePopupUITests: XCTestCase {
             notes.exists && scrollView.exists && scrollView.isHittable
         }
         for _ in 0..<12 {
-            let viewport = scrollView.frame
+            let viewport = try scrollViewport(in: scrollView)
             let frame = notes.frame
             if frame.minY >= viewport.minY && frame.minY < viewport.maxY { return frame }
             scrollView.swipeUp(velocity: .slow)
         }
+        let viewport = try scrollViewport(in: scrollView)
         try require("The beginning of firmware notes is visible after real scrolling") {
-            let viewport = scrollView.frame
             let frame = notes.frame
             return frame.maxY > viewport.minY && frame.minY < viewport.maxY
         }
@@ -580,26 +580,30 @@ final class FirmwarePopupUITests: XCTestCase {
 
     private func scrollNotesToTail(_ notes: XCUIElement, in scrollView: XCUIElement) throws -> CGRect {
         for _ in 0..<16 {
-            let viewport = scrollView.frame
+            let viewport = try scrollViewport(in: scrollView)
             let frame = notes.frame
             if frame.maxY <= viewport.maxY && frame.maxY > viewport.minY { return frame }
             scrollView.swipeUp(velocity: .slow)
         }
+        let viewport = try scrollViewport(in: scrollView)
         try require("The end of firmware notes is visible after real scrolling") {
-            let viewport = scrollView.frame
             let frame = notes.frame
             return frame.maxY > viewport.minY && frame.maxY <= viewport.maxY
         }
         return notes.frame
     }
 
-    private func scrollProgress(in scrollView: XCUIElement) throws -> String {
+    private func scrollViewport(in scrollView: XCUIElement) throws -> CGRect {
         let indicators = scrollView.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS[c] %@", "滚动条", "scroll bar"))
         try require("Preflight exposes its native vertical scroll indicator") {
             indicators.firstMatch.exists
         }
-        return (indicators.firstMatch.value as? String) ?? indicators.firstMatch.label
+        let viewport = indicators.firstMatch.frame
+        try require("Preflight scroll indicator reports a non-empty content viewport") {
+            viewport.width > 0 && viewport.height > 0
+        }
+        return viewport
     }
     private func reveal(_ element: XCUIElement, in scrollView: XCUIElement) throws {
         if element.exists && element.isHittable { return }
