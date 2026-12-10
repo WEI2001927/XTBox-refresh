@@ -592,6 +592,7 @@ struct ContentView: View {
                 .padding(AppLayout.cardInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("switches.header-card")
 
                 ForEach(Self.standardSwitchGroups) { group in
