@@ -1115,7 +1115,7 @@ struct SwitchSyncRegression {
             for operation in ["named", "raw", "allOff"] {
                 for failure in ["write", "mismatch", "ack"] {
                     let (ble, engine) = try await connected {
-                        $0.deviceFlags = 0xE8; $0.covertAvailable = covert
+                        $0.deviceFlags = 0xC8; $0.covertAvailable = covert
                         $0.failWrites = failure == "write"
                         $0.ignoreWrites = failure == "mismatch"
                         $0.loseWriteAck = failure == "ack"
@@ -1130,7 +1130,7 @@ struct SwitchSyncRegression {
                                        && settingFrameCount(ble) == 1 && switchSuccessCount(ble) > 0,
                                        "lost ACK skipped readback, duplicated a setting, or lost verified success")
                     } else {
-                        try rulesCheck(engine.flags == 0xE8 && engine.intentFlags == 0xE8 && switchSuccessCount(ble) == 0,
+                        try rulesCheck(engine.flags == 0xC8 && engine.intentFlags == 0xC8 && switchSuccessCount(ble) == 0,
                                        "failed or mismatched write reported success or leaked target state")
                         try rulesCheck(ble.writes == (failure == "write" ? [] : [target]),
                                        "write-failure fixture did not execute the intended save path")
