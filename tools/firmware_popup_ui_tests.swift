@@ -226,7 +226,7 @@ final class FirmwarePopupUITests: XCTestCase {
         let preflight = popup("preflight")
         let notes = preflight.descendants(matching: .any)
             .matching(identifier: "firmware.preflight.notes").firstMatch
-        let notesScroll = preflight.scrollViews.firstMatch
+        let notesScroll = preflight
         try require("Preflight exposes the complete static firmware explanation") {
             notes.exists && notes.label.trimmingCharacters(in: .whitespacesAndNewlines).count > 24
         }
