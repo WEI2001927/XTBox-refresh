@@ -329,7 +329,7 @@ jobs:
         run: |
           unzip -o -q 小特盒子2.0.ipa -d check
           file check/Payload/XTBox.app/XTBox
-          lipo -verify_arch arm64 check/Payload/XTBox.app/XTBox
+          lipo check/Payload/XTBox.app/XTBox -verify_arch arm64
 
       - name: Verify bundled firmware
         if: ${{ !cancelled() && steps.verify_binary.outcome == 'success' }}
