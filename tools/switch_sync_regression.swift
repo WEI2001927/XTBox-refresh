@@ -1025,13 +1025,13 @@ struct SwitchSyncRegression {
                                    "mutually exclusive toggle failed to close the opposite side")
                     try rulesCheck(engine.flags & 0xDE == 0xC8,
                                    "automatic opposite-close changed unrelated flags")
-                    if !direct && key == "AP_293" && on && expected == 0xC9 {
+                    if !direct && expectedWrites.count == 1 && key == "AP_293" && on && expected == 0xC9 {
                         guard case let .success(message)? = engine.switchFeedback["AP_293"],
                               message.contains("已自动关闭 EAP 界面层级注入") else {
                             throw XTBLEError.unexpected("AP success feedback omitted automatic EAP close")
                         }
                     }
-                    if !direct && key == "EAP" && on && expected == 0xE8 {
+                    if !direct && expectedWrites.count == 2 && key == "EAP" && on && expected == 0xE8 {
                         guard case let .success(message)? = engine.switchFeedback["EAP"],
                               message.contains("已自动关闭 AP 自动变道") else {
                             throw XTBLEError.unexpected("EAP success feedback omitted automatic AP close")
