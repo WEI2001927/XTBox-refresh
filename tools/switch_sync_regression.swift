@@ -1181,14 +1181,18 @@ struct SwitchSyncRegression {
                 var expectedWrites: [UInt8] = []
                 for key in ["EAP", "EAP", "SUMMON", "SUMMON"] {
                     let desiredOn = key == "EAP" ? expected & 0x20 == 0 : expected & 0x40 == 0
-                    guard let target = referenceNamedTarget(expected, key, on: desiredOn) else {
-                        throw XTBLEError.unexpected("V3 fixture unexpectedly retained an AP/EAP conflict")
+                    let target = referenceNamedTarget(expected, key, on: desiredOn)
+                    if let target {
+                        expected = target
+                        expectedWrites.append(target)
                     }
-                    expected = target
-                    expectedWrites.append(target)
                     await engine.toggle(key)
                     try check(ble.writes == expectedWrites && engine.flags == expected,
-                              "V3 toggle did not apply mutual exclusion, preserve unrelated bits, or verify readback")
+                              "V3 toggle wrote a conflicting AP/EAP target or lost unrelated bits")
+                    if target == nil {
+                        try check(ble.logs.contains { $0.contains("AP 自动变道与 EAP 互斥") },
+                                  "V3 AP/EAP conflict did not report feedback")
+                    }
                 }
                 await engine.allOff()
                 expected = initial & 0x18
@@ -1211,10 +1215,12 @@ struct SwitchSyncRegression {
             try check(engine.confirmCurrentV3Firmware(), "freshness fixture confirmation failed")
             ble.deviceFlags = 0xD5
             await engine.toggle("EAP")
-            try check(ble.writes == [0xF4] && engine.flags == 0xF4,
-                      "EAP write did not clear fresh AP while preserving unrelated external flags")
+            try check(ble.writes.isEmpty && engine.flags == 0xD5
+                      && ble.logs.contains { $0.contains("AP 自动变道与 EAP 互斥") },
+                      "EAP conflict was not blocked and reported after fresh-state refresh")
             await engine.setR79Flag(0x20, on: false)
-            try check(ble.writes.last == 0xD4, "confirmed direct EAP close failed or restored AP")
+            try check(ble.writes.last == 0xD5 && engine.flags == 0xD5,
+                      "confirmed direct EAP close failed or changed unrelated flags")
             ble.deviceFlags = 0xA5
             let beforeConflict = ble.writes.count
             await engine.toggle("SUMMON")
