@@ -59,6 +59,7 @@ jobs:
         run: xcodebuild -list -project XTBox.xcodeproj
 
       - name: Regression test actual switch engine and BLE queue
+        id: core_regression
         run: |
           set -euo pipefail
           mkdir -p check/regressions
@@ -295,6 +296,8 @@ jobs:
           retention-days: 30
 
       - name: Build (no signing)
+        if: ${{ !cancelled() && steps.core_regression.outcome == 'success' }}
+        id: release_build
         run: |
           xcodebuild \
             -project XTBox.xcodeproj \
@@ -310,6 +313,8 @@ jobs:
             DEVELOPMENT_TEAM=""
 
       - name: Package IPA
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
+        id: package_ipa
         run: |
           cd build/Build/Products/Release-iphoneos
           mkdir -p Payload
@@ -319,12 +324,16 @@ jobs:
           unzip -l "$GITHUB_WORKSPACE/小特盒子2.0.ipa" | head -20
 
       - name: Verify binary
+        if: ${{ !cancelled() && steps.package_ipa.outcome == 'success' }}
+        id: verify_binary
         run: |
           unzip -o -q 小特盒子2.0.ipa -d check
           file check/Payload/XTBox.app/XTBox
-          lipo -info check/Payload/XTBox.app/XTBox || true
+          lipo -verify_arch arm64 check/Payload/XTBox.app/XTBox
 
       - name: Verify bundled firmware
+        if: ${{ !cancelled() && steps.verify_binary.outcome == 'success' }}
+        id: verify_firmware
         run: |
           set -euo pipefail
           DIR=check/Payload/XTBox.app/Firmware
@@ -342,11 +351,14 @@ jobs:
           echo "✅ 12 个内置固件已随 App 打包"
 
       - name: Verify app size
+        if: ${{ !cancelled() && steps.verify_firmware.outcome == 'success' }}
+        id: verify_size
         run: |
           du -sh check/Payload/XTBox.app
           du -sh 小特盒子2.0.ipa
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.verify_binary.outcome == 'success' && steps.verify_firmware.outcome == 'success' }}
         with:
           name: xtbox-2.0-unsigned-ipa
           path: 小特盒子2.0.ipa
