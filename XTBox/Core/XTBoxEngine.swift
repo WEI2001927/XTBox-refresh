@@ -479,12 +479,10 @@ final class XTBoxEngine: ObservableObject {
         return isInverted(key) ? (flags & mask) == 0 : (flags & mask) != 0
     }
 
-    /// 纯位运算与设备识别分离；反向位和联动算法不构成允许写入的依据。
+    /// 纯位运算与设备识别分离；单项只改目标位，反向语义不构成允许写入的依据。
     static func switchTarget(_ flags: UInt8, _ key: String, on desiredOn: Bool) -> UInt8? {
-        guard let mask = flagMask(key),
-              var target = switchTarget(flags, mask: mask, on: desiredOn != isInverted(key)) else { return nil }
-        if key == "GOG", desiredOn { target |= XTO.flagHWY }
-        return target
+        guard let mask = flagMask(key) else { return nil }
+        return switchTarget(flags, mask: mask, on: desiredOn != isInverted(key))
     }
 
     private static func hasAPConflict(_ flags: UInt8) -> Bool {
@@ -492,18 +490,10 @@ final class XTBoxEngine: ObservableObject {
         return flags & pair == pair
     }
 
-    /// AP / EAP 后开启的生效；已有冲突须由用户选定其中一项，不替无关操作作选择。
+    /// 只修改所选位；AP / EAP 冲突交给反馈提示，由用户先关闭另一项。
     static func switchTarget(_ flags: UInt8, mask: UInt8, on: Bool) -> UInt8? {
         guard mask != 0 else { return nil }
-        if on, hasAPConflict(mask) { return nil }
-        var target = flags
-        if on {
-            target |= mask
-            if mask & XTO.flag293 != 0 { target &= ~XTO.flagUSRegions }
-            if mask & XTO.flagUSRegions != 0 { target &= ~XTO.flag293 }
-        } else {
-            target &= ~mask
-        }
+        let target = on ? flags | mask : flags & ~mask
         return hasAPConflict(target) ? nil : target
     }
 
@@ -518,12 +508,12 @@ final class XTBoxEngine: ObservableObject {
 
     // MARK: 逐项识别（界面与用户操作入口共用）
 
-    /// 完整 XT40 状态同步后开放四个基础位；EAP/召唤共用用户确认的专属固件入口。
+    /// 完整 XT40 状态同步后开放五个基础位；EAP/召唤共用用户确认的专属固件入口。
     /// 镜像站用待刷文件 ID 包含 _eap 筛选，但普通/EAP/泊车版会共用设备版本串，
     /// 且 0x20 同时用于 EAP 与泊车。待刷文件、版本名或位值均不自动确认 V3 功能。
     var recognizedSwitchMask: UInt8 {
         guard ble?.state == .ready, status != nil, channel == .v5 || channel == .covert else { return 0 }
-        let basic = XTO.flag293 | XTO.flag3FD | XTO.flagDND | XTO.flagHWY
+        let basic = XTO.flag293 | XTO.flag3FD | XTO.flagDND | XTO.flag3FDB38 | XTO.flagHWY
         let v3 = XTO.flagUSRegions | XTO.flagR79
         return v3FirmwareConfirmed ? basic | v3 : basic
     }

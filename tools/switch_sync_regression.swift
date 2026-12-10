@@ -796,10 +796,7 @@ struct SwitchSyncRegression {
         guard mask != 0 else { return nil }
         var cells = (0..<8).map { (Int(flags) / (1 << $0)) % 2 == 1 }
         let selected = (0..<8).map { (Int(mask) / (1 << $0)) % 2 == 1 }
-        if on && selected[0] && selected[5] { return nil }
         for index in 0..<8 where selected[index] { cells[index] = on }
-        if on && selected[0] { cells[5] = false }
-        if on && selected[5] { cells[0] = false }
         if cells[0] && cells[5] { return nil }
         return UInt8(cells.enumerated().reduce(0) { $0 + ($1.element ? 1 << $1.offset : 0) })
     }
@@ -807,12 +804,8 @@ struct SwitchSyncRegression {
     static func referenceNamedTarget(_ flags: UInt8, _ key: String, on: Bool) -> UInt8? {
         let bits = ["AP_293": 0, "TLSSC_3FD": 1, "DND": 2, "GOG": 3,
                     "GOG_GATE": 4, "EAP": 5, "SUMMON": 6]
-        guard let bit = bits[key],
-              var target = referenceRawTarget(flags, mask: UInt8(1 << bit), on: key == "GOG" ? !on : on) else {
-            return nil
-        }
-        if key == "GOG" && on && (Int(target) / 16) % 2 == 0 { target += 16 }
-        return target
+        guard let bit = bits[key] else { return nil }
+        return referenceRawTarget(flags, mask: UInt8(1 << bit), on: key == "GOG" ? !on : on)
     }
 
     static var switchRulesAssertions = 0
@@ -933,8 +926,15 @@ struct SwitchSyncRegression {
             for key in keys {
                 for on in [false, true] {
                     let expected = referenceNamedTarget(flags, key, on: on)
-                    try rulesCheck(XTBoxEngine.switchTarget(flags, key, on: on) == expected,
+                    let actual = XTBoxEngine.switchTarget(flags, key, on: on)
+                    try rulesCheck(actual == expected,
                                    "named oracle differs flags=\(raw) key=\(key) on=\(on)")
+                    if let actual, let mask = XTBoxEngine.flagMask(key) {
+                        try rulesCheck(actual & ~mask == flags & ~mask,
+                                       "named switch changed an unrelated bit")
+                        try rulesCheck(XTBoxEngine.isSwitchOn(actual, key) == on,
+                                       "named switch did not preserve requested logical state")
+                    }
                     pureTargets += 1
                 }
             }
@@ -944,8 +944,7 @@ struct SwitchSyncRegression {
                     let actual = XTBoxEngine.switchTarget(flags, mask: UInt8(mask), on: on)
                     try rulesCheck(actual == expected, "raw oracle differs flags=\(raw) mask=\(mask) on=\(on)")
                     if let actual {
-                        let affected = UInt8(mask) | (on && mask & 0x21 != 0 ? 0x21 : 0)
-                        try rulesCheck(actual & ~affected == flags & ~affected,
+                        try rulesCheck(actual & ~UInt8(mask) == flags & ~UInt8(mask),
                                        "raw mask changed an unrelated bit")
                         try rulesCheck(actual & 0x21 != 0x21, "raw mask produced AP/EAP conflict")
                     }
@@ -973,55 +972,66 @@ struct SwitchSyncRegression {
                         $0.deviceFlags = 0; $0.covertAvailable = covert
                     }
                     if confirmed { try rulesCheck(engine.confirmCurrentV3Firmware(), "allOff V3 declaration failed") }
-                    try rulesCheck(engine.recognizedSwitchMask == (confirmed ? 0x77 : 0x17),
+                    try rulesCheck(engine.recognizedSwitchMask == (confirmed ? 0x7F : 0x1F),
                                    "allOff fixture changed recognition policy")
-                    try rulesCheck(engine.recognizedSwitchValue("GOG") == nil, "GOG became recognized")
-                    let beforeUnknown = ble.requests.count
+                    try rulesCheck(engine.recognizedSwitchValue("GOG") == true,
+                                   "GOG inverse-bit ON state was not recognized")
                     await engine.toggle("GOG")
-                    await engine.setR79Flag(0x08, on: true)
-                    await engine.setR79Flag(0x08, on: false)
-                    try rulesCheck(ble.requests.count == beforeUnknown && settingFrameCount(ble) == 0,
-                                   "GOG inversion/prerequisite rule expanded recognition permission")
+                    try rulesCheck(ble.writes == [0x08] && !XTBoxEngine.isSwitchOn(engine.flags, "GOG"),
+                                   "GOG inverse-bit toggle did not change only bit 0x08")
+                    await engine.toggle("GOG")
+                    try rulesCheck(ble.writes == [0x08, 0x00] && XTBoxEngine.isSwitchOn(engine.flags, "GOG"),
+                                   "GOG inverse-bit reopen did not clear bit 0x08")
                     ble.deviceFlags = fresh
                     await engine.allOff()
                     let expected = fresh & 0x18
-                    try rulesCheck(ble.writes == [expected] && ble.deviceFlags == expected
+                    try rulesCheck(ble.writes == [0x08, 0x00, expected] && ble.deviceFlags == expected
                                    && engine.flags == expected && engine.intentFlags == expected,
                                    "allOff failed exact 0x18 keep mask after external change")
-                    try rulesCheck(settingFrameCount(ble) == 1 && switchSuccessCount(ble) > 0,
+                    try rulesCheck(settingFrameCount(ble) == 3 && switchSuccessCount(ble) > 0,
                                    "allOff did not issue exactly one verified setting")
                     cases.append("\(channel)_alloff_\(confirmed ? "confirmed" : "base")_\(fresh)")
                 }
             }
 
-            // Exercise the real wrappers in both directions, including closing one side alone.
+            // Conflicting opens must explain the conflict, send nothing, and preserve the active side.
             for direct in [false, true] {
                 let (ble, engine) = try await connected {
                     $0.deviceFlags = 0xE8; $0.covertAvailable = covert
                 }
                 try rulesCheck(engine.confirmCurrentV3Firmware(), "mutual-exclusion declaration failed")
-                let steps: [(String, UInt8, Bool, UInt8)] = [
-                    ("AP_293", 0x01, true, 0xC9), ("AP_293", 0x01, false, 0xC8),
-                    ("EAP", 0x20, true, 0xE8), ("EAP", 0x20, false, 0xC8),
-                    ("AP_293", 0x01, true, 0xC9), ("EAP", 0x20, true, 0xE8),
-                    ("AP_293", 0x01, true, 0xC9)
+                let steps: [(String, UInt8, Bool, UInt8, Bool)] = [
+                    ("AP_293", 0x01, true, 0xE8, false), ("EAP", 0x20, false, 0xC8, true),
+                    ("AP_293", 0x01, true, 0xC9, true), ("EAP", 0x20, true, 0xC9, false),
+                    ("AP_293", 0x01, false, 0xC8, true), ("EAP", 0x20, true, 0xE8, true)
                 ]
                 var expectedWrites: [UInt8] = []
-                for (key, mask, on, expected) in steps {
+                for (key, mask, on, expected, writes) in steps {
+                    let logStart = ble.logs.count
                     if direct { await engine.setR79Flag(mask, on: on) } else { await engine.toggle(key) }
-                    expectedWrites.append(expected)
+                    if writes { expectedWrites.append(expected) }
                     try rulesCheck(ble.writes == expectedWrites && engine.flags == expected
                                    && engine.intentFlags == expected && ble.deviceFlags == expected,
-                                   "real wrapper did not honor last-opened-wins or verified state")
+                                   "real wrapper changed the opposite AP/EAP bit or lost verified state")
                     try rulesCheck(engine.flags & 0xDE == 0xC8, "real wrapper changed an unrelated bit")
+                    if !writes {
+                        try rulesCheck(ble.logs.dropFirst(logStart).contains { $0.contains("互斥") },
+                                       "conflicting open omitted its explanation")
+                        if !direct {
+                            guard case .failure? = engine.switchFeedback[key] else {
+                                throw XTBLEError.unexpected("conflicting open omitted UI feedback")
+                            }
+                        }
+                    }
                 }
                 // Closing an already-OFF side must preserve the active opposite side.
-                await engine.setR79Flag(0x20, on: false)
-                try rulesCheck(ble.writes.last == 0xC9 && engine.flags == 0xC9, "closing EAP also closed AP")
-                await engine.setR79Flag(0x20, on: true)
                 await engine.setR79Flag(0x01, on: false)
                 try rulesCheck(ble.writes.last == 0xE8 && engine.flags == 0xE8, "closing AP also closed EAP")
-                cases.append("\(channel)_\(direct ? "raw" : "named")_mutual_exclusion")
+                await engine.setR79Flag(0x20, on: false)
+                await engine.setR79Flag(0x01, on: true)
+                await engine.setR79Flag(0x20, on: false)
+                try rulesCheck(ble.writes.last == 0xC9 && engine.flags == 0xC9, "closing EAP also closed AP")
+                cases.append("\(channel)_\(direct ? "raw" : "named")_conflict_no_automatic_clear")
             }
 
             for initial: UInt8 in [0x21, 0xA5, 0xFF] {
@@ -1156,13 +1166,14 @@ struct SwitchSyncRegression {
                 try check(engine.confirmCurrentV3Firmware(), "valid connected V3 declaration rejected")
                 try check(ble.requests.count == before && ble.writes.isEmpty && ble.deviceFlags == initial,
                           "V3 declaration sent a query, setting, or activation command")
-                try check(engine.v3FirmwareConfirmed && engine.recognizedSwitchMask == 0x77,
+                try check(engine.v3FirmwareConfirmed && engine.recognizedSwitchMask == 0x7F,
                           "V3 declaration did not add exactly EAP 0x20 and SUMMON 0x40")
                 try check(engine.recognizedSwitchValue("EAP") == (initial & 0x20 != 0),
                           "EAP declaration manufactured ON instead of using device readback")
                 try check(engine.recognizedSwitchValue("SUMMON") == (initial & 0x40 != 0),
                           "V3 declaration manufactured SUMMON ON instead of device readback")
-                try check(engine.recognizedSwitchValue("GOG") == nil, "V3 declaration unlocked unknown GOG")
+                try check(engine.recognizedSwitchValue("GOG") == XTBoxEngine.isSwitchOn(engine.flags, "GOG"),
+                          "V3 declaration changed GOG inverse-bit state")
                 engine.selectedFirmware = XTBoxEngine.Firmware(id: "autopark_pending_file", label: "待刷文件",
                                                                note: "", group: "Tests", url: nil, data: [])
                 try check(engine.v3FirmwareConfirmed, "pending file selection changed the installed-firmware declaration")
@@ -1190,7 +1201,7 @@ struct SwitchSyncRegression {
                 let after = ble.requests.count
                 await engine.toggle("EAP")
                 await engine.toggle("SUMMON")
-                try check(engine.recognizedSwitchMask == 0x17 && ble.requests.count == after,
+                try check(engine.recognizedSwitchMask == 0x1F && ble.requests.count == after,
                           "withdrawn V3 declaration still permitted device work")
                 cases.append("channel_\(covert ? "covert" : "v5")_flags_\(initial)")
             }
@@ -1219,8 +1230,8 @@ struct SwitchSyncRegression {
             await engine.setR79Flag(0x60, on: false)
             try check(ble.writes.last == 0x84 && engine.flags == 0x84, "combined recognized V3 mask failed")
             let before = ble.requests.count
-            await engine.setR79Flag(0x68, on: true)
-            try check(ble.requests.count == before, "mixed V3 and unknown GOG bits were accepted")
+            await engine.setR79Flag(0x88, on: true)
+            try check(ble.requests.count == before, "recognized GOG plus unknown 0x80 bit was accepted")
             cases.append("fresh_flags_and_direct_write")
         }
         do {
@@ -1252,7 +1263,7 @@ struct SwitchSyncRegression {
             ble.state = .ready
             try await settle { engine.status != nil && !engine.isReading }
             try check(engine.recognizedSwitchValue("EAP") == nil && engine.recognizedSwitchValue("SUMMON") == nil
-                      && engine.recognizedSwitchMask == 0x17,
+                      && engine.recognizedSwitchMask == 0x1F,
                       "reconnect inherited old V3 declaration")
             cases.append("read_failures_and_reconnect")
         }
@@ -1320,9 +1331,9 @@ struct SwitchSyncRegression {
                             try check(ble.deviceFlags == flags && ble.writes.isEmpty,"initial read changed device state")
                             try check(!ble.requests.contains { $0[2] == 0x82 && $0[3] == 0 },"setting probe sent")
                             try check(engine.channel == (covert ? .covert : .v5),"query fallback selected wrong channel")
-                            try check(engine.recognizedSwitchMask == 0x17,"capability policy changed with auth bits, byte order, or channel")
+                            try check(engine.recognizedSwitchMask == 0x1F,"capability policy changed with auth bits, byte order, or channel")
                             for (index, key) in keys.enumerated() {
-                                let expected: Bool? = masks[index] & 0x17 == 0 ? nil
+                                let expected: Bool? = masks[index] & 0x1F == 0 ? nil
                                     : XTBoxEngine.isSwitchOn(flags,key)
                                 try check(engine.recognizedSwitchValue(key) == expected,
                                           "unrecognized switch appeared on/off or recognized OFF became unknown")
@@ -1358,11 +1369,11 @@ struct SwitchSyncRegression {
         for initial: UInt8 in [0x00,0x08,0x10,0x18,0x77,0x7F,0xFF] {
             let (ble, engine)=try await connected { $0.deviceFlags=initial }
             let before = ble.requests.count
-            for key in ["GOG","EAP","SUMMON","UNKNOWN"] {
+            for key in ["EAP","SUMMON","UNKNOWN"] {
                 try check(engine.recognizedSwitchValue(key) == nil,"unknown feature appeared confirmed")
                 await engine.toggle(key)
             }
-            for bit: UInt8 in [0,0x08,0x20,0x40,0x21,0x7F,0x80] {
+            for bit: UInt8 in [0,0x20,0x40,0x21,0x7F,0x80] {
                 await engine.setR79Flag(bit,on:true)
                 await engine.setR79Flag(bit,on:false)
             }
@@ -1374,8 +1385,8 @@ struct SwitchSyncRegression {
         let selectionRequests = selectionPeer.requests.count
         for firmwareID in ["stock_pending_file","r3_eap","r4_summon","gog_patch"] {
             selectionEngine.selectedFirmware = XTBoxEngine.Firmware(id:firmwareID,label:"待刷文件",note:"",group:"测试",url:nil,data:[])
-            try check(selectionEngine.recognizedSwitchMask == 0x17,"selected firmware invented device capabilities")
-            for key in ["GOG","EAP","SUMMON"] {
+            try check(selectionEngine.recognizedSwitchMask == 0x1F,"selected firmware invented device capabilities")
+            for key in ["EAP","SUMMON"] {
                 try check(selectionEngine.recognizedSwitchValue(key) == nil,"pending file unlocked unknown feature")
                 await selectionEngine.toggle(key)
             }
@@ -1383,15 +1394,19 @@ struct SwitchSyncRegression {
         try check(selectionPeer.requests.count == selectionRequests && selectionPeer.writes.isEmpty
                   && selectionEngine.flags == 0x77,"firmware selection probed or changed unknown features")
         // All recognized controls remain writable; confirmed OFF is a valid value, not an unknown state.
-        for key in ["AP_293","TLSSC_3FD","DND","GOG_GATE"] {
+        for key in ["AP_293","TLSSC_3FD","DND","GOG","GOG_GATE"] {
             let (ble, engine)=try await connected { $0.deviceFlags=0 }
             guard let mask = XTBoxEngine.flagMask(key) else { fatalError("missing known feature mask") }
-            try check(engine.recognizedSwitchValue(key) == false && engine.canEditRecognizedSwitches,
-                      "confirmed OFF disabled a recognized control")
+            let initialState = XTBoxEngine.isSwitchOn(0, key)
+            try check(engine.recognizedSwitchValue(key) == initialState && engine.canEditRecognizedSwitches,
+                      "confirmed initial state disabled a recognized control")
             await engine.toggle(key)
-            try check(ble.writes == [mask] && engine.recognizedSwitchValue(key) == true,"recognized control failed to open")
+            let firstState = !initialState
+            try check(ble.writes == [mask] && engine.recognizedSwitchValue(key) == firstState,
+                      "recognized control failed to toggle only its own bit")
             await engine.toggle(key)
-            try check(ble.writes == [mask,0] && engine.recognizedSwitchValue(key) == false,"recognized control failed to close")
+            try check(ble.writes == [mask,0] && engine.recognizedSwitchValue(key) == initialState,
+                      "recognized control failed to restore its initial bit state")
         }
         let (directPeer, directEngine)=try await connected { $0.deviceFlags=0xF0 }
         await directEngine.setR79Flag(0x03,on:true)
@@ -1438,7 +1453,7 @@ struct SwitchSyncRegression {
         try check(readingPeer.requests.count == readingRequests && readingPeer.writes.isEmpty,"refresh allowed overlapping switch work")
         try resumePage(readingPeer)
         let readingResult = await reading.value
-        try check(readingResult && readingEngine.recognizedSwitchMask == 0x17,"successful refresh did not restore recognized controls")
+        try check(readingResult && readingEngine.recognizedSwitchMask == 0x1F,"successful refresh did not restore recognized controls")
         let (refreshPeer, refreshEngine)=try await connected { $0.deviceFlags=0x77 }
         refreshPeer.failReads=true
         let failedRead = await refreshEngine.readState()

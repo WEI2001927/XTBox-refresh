@@ -209,6 +209,13 @@ struct ContentView: View {
         let label: String
         let description: String
         var specialFirmware = false
+        var experimental = false
+    }
+
+    private struct SwitchGroup: Identifiable {
+        let main: SwitchItem
+        var additions: [SwitchItem] = []
+        var id: String { main.id }
     }
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -243,19 +250,30 @@ struct ContentView: View {
         var id: String { rawValue }
     }
 
-    private static let switchDefs: [SwitchItem] = [
-        .init(id: "AP_293", label: "AP 自动变道",
-              description: "与 EAP 界面层级注入互斥，开启此项会关闭 EAP。"),
-        .init(id: "TLSSC_3FD", label: "红绿灯自动启停",
-              description: "识别红绿灯并自动启停，实际效果取决于当前固件与车辆条件。"),
-        .init(id: "GOG", label: "绿灯续行", description: "开启时同步开启高速自动暂停。"),
-        .init(id: "GOG_GATE", label: "高速自动暂停", description: "控制高速自动暂停。"),
-        .init(id: "DND", label: "辅助 AP 提醒", description: "控制辅助 AP 提醒。"),
+    // The source site's card hierarchy is visual only. Every item keeps its own switch ID.
+    private static let standardSwitchGroups: [SwitchGroup] = [
+        .init(main: .init(id: "AP_293", label: "AP 自动变道",
+                          description: "标准 AP 激活期间，打转向灯拨杆到底即可自动变道")),
+        .init(main: .init(id: "TLSSC_3FD", label: "红绿灯自动启停",
+                          description: "AP 激活期间支持红绿灯自动识别启停"),
+              additions: [
+                .init(id: "GOG_GATE", label: "高速自动暂停",
+                      description: "仅对红绿灯自动启停生效：驶入封闭高速自动暂停，下高速后恢复"),
+                .init(id: "GOG", label: "绿灯续行",
+                      description: "行驶中遇绿灯且前方有引导车时，尝试免确认跟车通过（红灯刹停后仍需手动起步）",
+                      experimental: true)
+              ]),
+        .init(main: .init(id: "DND", label: "辅助AP提醒",
+                          description: "自动辅助处理AP开启时的提醒"))
+    ]
+
+    private static let additionalSwitches: [SwitchItem] = [
         .init(id: "EAP", label: "EAP 界面层级注入",
-              description: "需已安装支持此功能的专属固件。启用界面层级注入与自动泊车，同时关闭 AP 自动变道。",
+              description: "需已安装支持此功能的专属固件。启用界面层级注入与自动泊车；与 AP 自动变道互斥，开启前请先关闭 AP 自动变道。",
               specialFirmware: true),
         .init(id: "SUMMON", label: "召唤解锁",
-              description: "需已安装支持此功能的专属固件，并同时启用 EAP。", specialFirmware: true)
+              description: "需已安装支持此功能的专属固件。单独控制召唤解锁，实际效果取决于当前固件与车辆条件。",
+              specialFirmware: true)
     ]
 
     init(initialTab: DockTab = .link) { _tab = State(initialValue: initialTab) }
@@ -509,17 +527,28 @@ struct ContentView: View {
                     }
                 }
                 Card(title: "功能开关", badge: engine.status == nil ? "状态未同步" : "已同步") {
-                    Text("改动即时写入，结果以盒子回读为准。")
+                    Text("改动即时写入，结果以盒子回读为准。灰色横线表示状态未知。")
                         .font(.footnote).foregroundStyle(Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
                     if ble.state == .ready { v3FirmwareControls }
                     feedbackView(engine.stateFeedback, identifier: "switch-state-feedback")
-                    ForEach(Self.switchDefs) { item in
-                        switchRow(item)
-                        if item.id != Self.switchDefs.last?.id { Divider().overlay(Theme.line) }
-                    }
-                    Text("功能是否实际生效，取决于当前固件和车辆条件。状态已保存不代表已完成实车验证。")
-                        .font(.footnote).foregroundStyle(Theme.dim)
                 }
+                ForEach(Self.standardSwitchGroups) { group in
+                    switchCard(group)
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("新增功能").font(.headline).foregroundStyle(Theme.text)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.horizontal, 4)
+                    ForEach(Self.additionalSwitches) { item in
+                        switchCard(SwitchGroup(main: item))
+                    }
+                }
+                Text("功能是否实际生效，取决于当前固件和车辆条件。状态已保存不代表已完成实车验证。")
+                    .font(.footnote).foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
                 Card(title: "批量操作") {
                     Text("保留绿灯续行和高速自动暂停的当前状态，关闭其余功能。")
                         .font(.callout).foregroundStyle(Theme.textBody)
@@ -561,28 +590,51 @@ struct ContentView: View {
         }
     }
 
-    private func switchRow(_ item: SwitchItem) -> some View {
-        let value = engine.recognizedSwitchValue(item.id)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 12) {
-                Text(item.label).font(.body.weight(.medium)).foregroundStyle(Theme.text)
+    private func switchCard(_ group: SwitchGroup) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            switchRow(group.main)
+            if !group.additions.isEmpty {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(group.additions) { item in
+                        VStack(alignment: .leading, spacing: 12) {
+                            Divider().overlay(Theme.line)
+                            switchRow(item, isAdditional: true)
+                        }
+                    }
+                }
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1).fill(Theme.line).frame(width: 2)
+                        .accessibilityHidden(true)
+                }
+                .padding(.leading, typeSize.isAccessibilitySize ? 4 : 8)
+                Text("附加设置分别保存，切换时仅修改当前项。")
+                    .font(.footnote).foregroundStyle(Theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if let value {
-                    Toggle(item.label, isOn: Binding(get: { value }, set: { requested in
-                        guard requested != value else { return }
-                        Task { await engine.toggle(item.id) }
-                    }))
-                    .labelsHidden().tint(Theme.accent)
-                    .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
-                    .frame(minWidth: 52, minHeight: 44)
-                    .accessibilityLabel(item.label)
-                    .accessibilityIdentifier("feature-switch-\(item.id)")
-                } else {
-                    Text("—").font(.body.weight(.medium)).foregroundStyle(Theme.dim)
-                        .frame(width: 52, height: 44).background(Capsule().fill(Theme.card2))
-                        .accessibilityLabel("\(item.label)，状态未知")
-                        .accessibilityIdentifier("feature-switch-\(item.id)")
+            }
+        }
+        .padding(AppLayout.cardInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.card))
+        .accessibilityIdentifier("switch-card-\(group.id)")
+    }
+
+    private func switchRow(_ item: SwitchItem, isAdditional: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if isAdditional {
+                Text("附加设置").font(.footnote.weight(.medium)).foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if typeSize >= .xxxLarge {
+                VStack(alignment: .leading, spacing: 8) {
+                    switchTitle(item)
+                    switchControl(item).frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    switchTitle(item)
+                    Spacer(minLength: 0)
+                    switchControl(item)
                 }
             }
             Text(item.description).font(.footnote).foregroundStyle(Theme.dim)
@@ -593,7 +645,41 @@ struct ContentView: View {
             feedbackView(engine.switchFeedback[item.id] ?? .idle,
                          identifier: "switch-feedback-\(item.id)")
         }
-        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func switchTitle(_ item: SwitchItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(item.label).font(.body.weight(.semibold)).foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            if item.experimental {
+                Text("实验性").font(.footnote.weight(.medium)).foregroundStyle(Theme.warn)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.warnBg))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder private func switchControl(_ item: SwitchItem) -> some View {
+        if let value = engine.recognizedSwitchValue(item.id) {
+            Toggle(item.label, isOn: Binding(get: { value }, set: { requested in
+                guard requested != value else { return }
+                Task { await engine.toggle(item.id) }
+            }))
+            .labelsHidden().tint(Theme.accent)
+            .disabled(!engine.canEditRecognizedSwitches || deviceOperationBusy || otaBusy)
+            .frame(minWidth: 52, minHeight: AppLayout.minimumHitSize)
+            .accessibilityLabel(item.label)
+            .accessibilityHint("仅修改此项，结果以盒子回读为准")
+            .accessibilityIdentifier("feature-switch-\(item.id)")
+        } else {
+            Text("—").font(.body.weight(.medium)).foregroundStyle(Theme.dim)
+                .frame(width: 52, height: AppLayout.minimumHitSize)
+                .background(Capsule().fill(Theme.card2))
+                .accessibilityLabel("\(item.label)，状态未知")
+                .accessibilityIdentifier("feature-switch-\(item.id)")
+        }
     }
 
     @ViewBuilder private func feedbackView(_ feedback: XTBoxEngine.OperationFeedback,
