@@ -1409,18 +1409,23 @@ struct SwitchSyncRegression {
                       "recognized control failed to restore its initial bit state")
         }
         let (directPeer, directEngine)=try await connected { $0.deviceFlags=0xF0 }
-        await directEngine.setR79Flag(0x03,on:true)
-        await directEngine.setR79Flag(0x03,on:false)
-        try check(directPeer.writes == [0xD3,0xD0] && directEngine.flags == 0xD0,
-                  "recognized direct-bit write failed AP/EAP exclusion or lost unrelated bits")
+        await directEngine.setR79Flag(0x02,on:true)
+        await directEngine.setR79Flag(0x02,on:false)
+        try check(directPeer.writes == [0xF2,0xF0] && directEngine.flags == 0xF0,
+                  "recognized single-bit write lost unrelated bits")
+        let (conflictPeer, conflictEngine)=try await connected { $0.deviceFlags=0xF0 }
+        await conflictEngine.setR79Flag(0x01,on:true)
+        try check(conflictPeer.writes.isEmpty && conflictEngine.flags == 0xF0
+                  && conflictPeer.logs.contains { $0.contains("AP 自动变道与 EAP 互斥") },
+                  "AP/EAP conflict did not block the write and report feedback")
         // Preserve changes made externally since the displayed snapshot; do not flip a fresh bit blindly.
         let (peer, app)=try await connected { $0.deviceFlags=0x28 }
-        peer.deviceFlags=0x6A
+        peer.deviceFlags=0x4A
         await app.toggle("AP_293")
-        try check(peer.writes == [0x4B] && app.flags == 0x4B,"write failed to exclude fresh EAP or lost externally changed unrelated bits")
-        peer.deviceFlags=0x6A
+        try check(peer.writes == [0x4B] && app.flags == 0x4B,"write lost externally changed unrelated bits")
+        peer.deviceFlags=0x4A
         await app.toggle("AP_293") // display was ON; fresh device already OFF: keep it OFF.
-        try check(peer.writes.last == 0x6A,"write inverted the user's intended target after refresh")
+        try check(peer.writes.last == 0x4A,"write inverted the user's intended target after refresh")
         let (ignored, ignoredEngine)=try await connected { $0.deviceFlags=8; $0.ignoreWrites=true }
         await ignoredEngine.toggle("AP_293")
         try check(ignoredEngine.flags == 8 && ignoredEngine.intentFlags == 8,"write intent leaked into actual state")
