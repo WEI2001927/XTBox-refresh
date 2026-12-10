@@ -212,7 +212,7 @@ final class FirmwarePopupUITests: XCTestCase {
         let firmwareID = choiceID.replacingOccurrences(of: "firmware.choice.", with: "")
         firstChoice.tap()
         try require("Selecting a bundled firmware dismisses its system sheet") {
-            !popup("selection").exists
+            !self.popup("selection").exists
         }
         let trigger = app.buttons["firmware.trigger.selection"]
         try require("Selection trigger reflects the selected firmware id") {
@@ -322,9 +322,9 @@ final class FirmwarePopupUITests: XCTestCase {
             firmwareViewport.exists && firmwareViewport.isHittable
                 && firmwareViewport.frame.width > 0
                 && firmwareViewport.frame.height > 0 && window.exists
-                && !hasVisibleHittableElement(firmwareDisclosure, in: firmwareViewport)
-                && !hasVisibleHittableElement(runtimeLogPanels, in: window)
-                && !hasVisibleHittableElement(runtimeLogFollowControls, in: window)
+                && !self.hasVisibleHittableElement(firmwareDisclosure, in: firmwareViewport)
+                && !self.hasVisibleHittableElement(runtimeLogPanels, in: window)
+                && !self.hasVisibleHittableElement(runtimeLogFollowControls, in: window)
         }
         capture("firmware-no-runtime-log-drawer")
 
@@ -415,7 +415,7 @@ final class FirmwarePopupUITests: XCTestCase {
         }
         try require("Latest recovery resumes following") {
             (follow.value as? String)?.contains("跟随最新") == true
-                && !app.buttons["log.latest"].exists
+                && !self.app.buttons["log.latest"].exists
         }
         capture("log-follow-latest")
 
@@ -427,7 +427,7 @@ final class FirmwarePopupUITests: XCTestCase {
         }
         back.tap()
         try require("log.detail.back returns to Diagnostics and restores its summary card", timeout: 20) {
-            !logPanel().exists && !back.exists
+            !self.logPanel().exists && !back.exists
                 && diagnosticsList.exists
                 && disclosure.exists && disclosure.isHittable
                 && summaryTitle.exists
@@ -466,7 +466,7 @@ final class FirmwarePopupUITests: XCTestCase {
             close.exists && close.isHittable
         }
         close.tap()
-        try require("Firmware sheet \(key) closes") { !popup(key).exists }
+        try require("Firmware sheet \(key) closes") { !self.popup(key).exists }
     }
 
     private func logPanel() -> XCUIElement {
@@ -503,7 +503,7 @@ final class FirmwarePopupUITests: XCTestCase {
             if directCopy.exists && directCopy.isHittable {
                 directCopy.tap()
                 try require("Visible copy reports inline completion") {
-                    (directCopy.value as? String) == "已复制" && !app.alerts.firstMatch.exists
+                    (directCopy.value as? String) == "已复制" && !self.app.alerts.firstMatch.exists
                 }
             }
             return
@@ -527,7 +527,7 @@ final class FirmwarePopupUITests: XCTestCase {
         if menuCopy.exists && menuCopy.isHittable {
             menuCopy.tap()
             try require("Menu copy reports inline completion") {
-                (menuCopy.value as? String) == "已复制" && !app.alerts.firstMatch.exists
+                (menuCopy.value as? String) == "已复制" && !self.app.alerts.firstMatch.exists
             }
         }
         // Export is verified as reachable; invoking it would replace the log page with the
