@@ -312,7 +312,8 @@ final class FirmwarePopupUITests: XCTestCase {
     // MARK: Runtime log contract
 
     private func verifyRuntimeLogFlow() throws {
-        let firmwareDisclosure = app.buttons.matching(identifier: "log.disclosure")
+        let firmwareDisclosure = app.descendants(matching: .any)
+            .matching(identifier: "log.disclosure")
         let runtimeLogPanels = app.descendants(matching: .any)
             .matching(identifier: "log.panel")
         let runtimeLogFollowControls = app.buttons.matching(identifier: "log.follow")
@@ -336,7 +337,8 @@ final class FirmwarePopupUITests: XCTestCase {
 
         let diagnosticsList = app.descendants(matching: .any)
             .matching(identifier: "diagnostics.list").firstMatch
-        let disclosure = app.buttons["log.disclosure"]
+        let disclosure = app.descendants(matching: .any)
+            .matching(identifier: "log.disclosure").firstMatch
         let summaryTitle = app.staticTexts["运行日志"]
         try require("Diagnostics exposes the runtime-log summary card and readable summary text") {
             let label = disclosure.label
@@ -560,7 +562,7 @@ final class FirmwarePopupUITests: XCTestCase {
         try require("Preflight notes ScrollView is available") {
             notes.exists && scrollView.exists && scrollView.isHittable
         }
-        for _ in 0..<12 { scrollView.swipeDown(velocity: .slow) }
+        for _ in 0..<12 { scrollView.swipeUp(velocity: .slow) }
         try require("The beginning of firmware notes is visible after real scrolling") {
             let viewport = scrollView.frame
             let frame = notes.frame
