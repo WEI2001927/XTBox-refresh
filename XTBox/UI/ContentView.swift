@@ -272,7 +272,7 @@ struct ContentView: View {
     // The source site's card hierarchy is visual only. Every item keeps its own switch ID.
     private static let standardSwitchGroups: [SwitchGroup] = [
         .init(main: .init(id: "AP_293", label: "AP 自动变道",
-                          description: "标准 AP 激活期间，打转向灯拨杆到底即可自动变道")),
+                          description: "标准 AP 激活期间，打转向灯拨杆到底即可自动变道；开启时会自动关闭 EAP 界面层级注入")),
         .init(main: .init(id: "TLSSC_3FD", label: "红绿灯自动启停",
                           description: "AP 激活期间支持红绿灯自动识别启停"),
               additions: [
@@ -288,7 +288,7 @@ struct ContentView: View {
 
     private static let additionalSwitches: [SwitchItem] = [
         .init(id: "EAP", label: "EAP 界面层级注入",
-              description: "需已安装支持此功能的专属固件。启用界面层级注入与自动泊车；与 AP 自动变道互斥，开启前请先关闭 AP 自动变道。",
+              description: "需已安装支持此功能的专属固件。启用界面层级注入与自动泊车；开启时会自动关闭 AP 自动变道。",
               specialFirmware: true),
         .init(id: "SUMMON", label: "召唤解锁",
               description: "需已安装支持此功能的专属固件。单独控制召唤解锁，实际效果取决于当前固件与车辆条件。",
@@ -567,15 +567,9 @@ struct ContentView: View {
                             .accessibilityIdentifier("switch-state-badge")
                     }
 
-                    Label {
-                        Text("小特盒子原有功能不受影响；不同车型及车机软件版本可能存在差异，不保证所有车辆的功能均可用。")
-                            .font(.callout.weight(.medium)).foregroundStyle(Theme.textBody)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } icon: {
-                        Image(systemName: "lightbulb.fill")
-                            .font(.title3).foregroundStyle(Theme.warn)
-                            .accessibilityHidden(true)
-                    }
+                    Text("小特盒子原有功能不受影响；不同车型及车机软件版本可能存在差异，不保证所有车辆的功能均可用。")
+                        .font(.callout.weight(.medium)).foregroundStyle(Theme.textBody)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if typeSize.isAccessibilitySize {
                         VStack(spacing: 8) {

@@ -794,10 +794,14 @@ struct SwitchSyncRegression {
     // Independent oracle: expand bytes into Boolean cells instead of reusing production masks/helpers.
     static func referenceRawTarget(_ flags: UInt8, mask: UInt8, on: Bool) -> UInt8? {
         guard mask != 0 else { return nil }
+        let opensAP = mask & 0x01 != 0
+        let opensEAP = mask & 0x20 != 0
+        if on && opensAP && opensEAP { return nil }
         var cells = (0..<8).map { (Int(flags) / (1 << $0)) % 2 == 1 }
         let selected = (0..<8).map { (Int(mask) / (1 << $0)) % 2 == 1 }
         for index in 0..<8 where selected[index] { cells[index] = on }
-        if cells[0] && cells[5] { return nil }
+        if on && opensAP { cells[5] = false }
+        if on && opensEAP { cells[0] = false }
         return UInt8(cells.enumerated().reduce(0) { $0 + ($1.element ? 1 << $1.offset : 0) })
     }
 
@@ -930,8 +934,11 @@ struct SwitchSyncRegression {
                     try rulesCheck(actual == expected,
                                    "named oracle differs flags=\(raw) key=\(key) on=\(on)")
                     if let actual, let mask = XTBoxEngine.flagMask(key) {
-                        try rulesCheck(actual & ~mask == flags & ~mask,
-                                       "named switch changed an unrelated bit")
+                        let pairedMask: UInt8 = on && key == "AP_293" ? 0x20 :
+                            on && key == "EAP" ? 0x01 : 0
+                        let preservedMask = ~(mask | pairedMask)
+                        try rulesCheck(actual & preservedMask == flags & preservedMask,
+                                       "named switch changed a bit outside its mutual-exclusion pair")
                         try rulesCheck(XTBoxEngine.isSwitchOn(actual, key) == on,
                                        "named switch did not preserve requested logical state")
                     }
@@ -944,8 +951,11 @@ struct SwitchSyncRegression {
                     let actual = XTBoxEngine.switchTarget(flags, mask: UInt8(mask), on: on)
                     try rulesCheck(actual == expected, "raw oracle differs flags=\(raw) mask=\(mask) on=\(on)")
                     if let actual {
-                        try rulesCheck(actual & ~UInt8(mask) == flags & ~UInt8(mask),
-                                       "raw mask changed an unrelated bit")
+                        let pairedMask: UInt8 = on && UInt8(mask) & 0x01 != 0 ? 0x20 :
+                            on && UInt8(mask) & 0x20 != 0 ? 0x01 : 0
+                        let preservedMask = ~(UInt8(mask) | pairedMask)
+                        try rulesCheck(actual & preservedMask == flags & preservedMask,
+                                       "raw mask changed a bit outside its mutual-exclusion pair")
                         try rulesCheck(actual & 0x21 != 0x21, "raw mask produced AP/EAP conflict")
                     }
                     pureTargets += 1
@@ -994,44 +1004,40 @@ struct SwitchSyncRegression {
                 }
             }
 
-            // Conflicting opens must explain the conflict, send nothing, and preserve the active side.
+            // Enabling either side automatically closes the opposite side and verifies the readback.
             for direct in [false, true] {
                 let (ble, engine) = try await connected {
                     $0.deviceFlags = 0xE8; $0.covertAvailable = covert
                 }
                 try rulesCheck(engine.confirmCurrentV3Firmware(), "mutual-exclusion declaration failed")
-                let steps: [(String, UInt8, Bool, UInt8, Bool)] = [
-                    ("AP_293", 0x01, true, 0xE8, false), ("EAP", 0x20, false, 0xC8, true),
-                    ("AP_293", 0x01, true, 0xC9, true), ("EAP", 0x20, true, 0xC9, false),
-                    ("AP_293", 0x01, false, 0xC8, true), ("EAP", 0x20, true, 0xE8, true)
+                let steps: [(String, UInt8, Bool, UInt8)] = [
+                    ("AP_293", 0x01, true, 0xC9), ("EAP", 0x20, true, 0xE8),
+                    ("EAP", 0x20, false, 0xC8), ("AP_293", 0x01, true, 0xC9),
+                    ("AP_293", 0x01, false, 0xC8), ("EAP", 0x20, true, 0xE8)
                 ]
                 var expectedWrites: [UInt8] = []
-                for (key, mask, on, expected, writes) in steps {
-                    let logStart = ble.logs.count
+                for (key, mask, on, expected) in steps {
                     if direct { await engine.setR79Flag(mask, on: on) } else { await engine.toggle(key) }
-                    if writes { expectedWrites.append(expected) }
+                    expectedWrites.append(expected)
                     try rulesCheck(ble.writes == expectedWrites && engine.flags == expected
                                    && engine.intentFlags == expected && ble.deviceFlags == expected,
-                                   "real wrapper changed the opposite AP/EAP bit or lost verified state")
-                    try rulesCheck(engine.flags & 0xDE == 0xC8, "real wrapper changed an unrelated bit")
-                    if !writes {
-                        try rulesCheck(ble.logs.dropFirst(logStart).contains { $0.contains("互斥") },
-                                       "conflicting open omitted its explanation")
-                        if !direct {
-                            guard case .failure? = engine.switchFeedback[key] else {
-                                throw XTBLEError.unexpected("conflicting open omitted UI feedback")
-                            }
+                                   "mutually exclusive toggle failed to close the opposite side")
+                    try rulesCheck(engine.flags & 0xDE == 0xC8,
+                                   "automatic opposite-close changed unrelated flags")
+                    if !direct && key == "AP_293" && on && expected == 0xC9 {
+                        guard case let .success(message)? = engine.switchFeedback["AP_293"],
+                              message.contains("已自动关闭 EAP 界面层级注入") else {
+                            throw XTBLEError.unexpected("AP success feedback omitted automatic EAP close")
+                        }
+                    }
+                    if !direct && key == "EAP" && on && expected == 0xE8 {
+                        guard case let .success(message)? = engine.switchFeedback["EAP"],
+                              message.contains("已自动关闭 AP 自动变道") else {
+                            throw XTBLEError.unexpected("EAP success feedback omitted automatic AP close")
                         }
                     }
                 }
-                // Closing an already-OFF side must preserve the active opposite side.
-                await engine.setR79Flag(0x01, on: false)
-                try rulesCheck(ble.writes.last == 0xE8 && engine.flags == 0xE8, "closing AP also closed EAP")
-                await engine.setR79Flag(0x20, on: false)
-                await engine.setR79Flag(0x01, on: true)
-                await engine.setR79Flag(0x20, on: false)
-                try rulesCheck(ble.writes.last == 0xC9 && engine.flags == 0xC9, "closing EAP also closed AP")
-                cases.append("\(channel)_\(direct ? "raw" : "named")_conflict_no_automatic_clear")
+                cases.append("\(channel)_\(direct ? "raw" : "named")_auto_close_opposite")
             }
 
             for initial: UInt8 in [0x21, 0xA5, 0xFF] {
@@ -1089,10 +1095,14 @@ struct SwitchSyncRegression {
                     if direct { await engine.setR79Flag(mask, on: true) }
                     else { await engine.toggle(mask == 0x01 ? "AP_293" : "EAP") }
                     let freshFlags: UInt8 = mask == 0x01 ? 0xFA : 0xDB
-                    try rulesCheck(ble.writes.isEmpty && engine.flags == freshFlags && engine.intentFlags == freshFlags,
-                                   "write did not preserve fresh AP/EAP conflict state")
-                    try rulesCheck(ble.logs.contains { $0.contains("互斥") || $0.contains("冲突") },
-                                   "fresh AP/EAP conflict did not report feedback")
+                    let expected: UInt8 = mask == 0x01 ? 0xDB : 0xFA
+                    try rulesCheck(ble.writes == [expected] && engine.flags == expected
+                                   && engine.intentFlags == expected && ble.deviceFlags == expected,
+                                   "fresh opposite-side state was not automatically cleared")
+                    try rulesCheck(expected & 0xDE == freshFlags & 0xDE,
+                                   "fresh automatic close changed unrelated bits")
+                    try rulesCheck(ble.logs.contains { $0.contains("回读一致") },
+                                   "fresh automatic close was not verified by readback")
                     cases.append("\(channel)_fresh_\(direct ? "raw" : "named")_\(mask)")
                 }
             }
@@ -1217,12 +1227,12 @@ struct SwitchSyncRegression {
             try check(engine.confirmCurrentV3Firmware(), "freshness fixture confirmation failed")
             ble.deviceFlags = 0xD5
             await engine.toggle("EAP")
-            try check(ble.writes.isEmpty && engine.flags == 0xD5
-                      && ble.logs.contains { $0.contains("AP 自动变道与 EAP 互斥") },
-                      "EAP conflict was not blocked and reported after fresh-state refresh")
+            try check(ble.writes == [0xF4] && engine.flags == 0xF4
+                      && ble.logs.contains { $0.contains("已自动关闭 AP 自动变道") },
+                      "EAP did not automatically close the freshly-read AP bit")
             await engine.setR79Flag(0x20, on: false)
-            try check(ble.writes.last == 0xD5 && engine.flags == 0xD5,
-                      "confirmed direct EAP close failed or changed unrelated flags")
+            try check(ble.writes.last == 0xD4 && engine.flags == 0xD4,
+                      "confirmed direct EAP close changed AP or unrelated flags")
             ble.deviceFlags = 0xA5
             let beforeConflict = ble.writes.count
             await engine.toggle("SUMMON")
@@ -1423,9 +1433,9 @@ struct SwitchSyncRegression {
                   "recognized single-bit write lost unrelated bits")
         let (conflictPeer, conflictEngine)=try await connected { $0.deviceFlags=0xF0 }
         await conflictEngine.setR79Flag(0x01,on:true)
-        try check(conflictPeer.writes.isEmpty && conflictEngine.flags == 0xF0
-                  && conflictPeer.logs.contains { $0.contains("AP 自动变道与 EAP 互斥") },
-                  "AP/EAP conflict did not block the write and report feedback")
+        try check(conflictPeer.writes == [0xD1] && conflictEngine.flags == 0xD1
+                  && conflictPeer.logs.contains { $0.contains("已自动关闭 EAP 界面层级注入") },
+                  "AP enable did not automatically clear EAP and report verified closure")
         // Preserve changes made externally since the displayed snapshot; do not flip a fresh bit blindly.
         let (peer, app)=try await connected { $0.deviceFlags=0x28 }
         peer.deviceFlags=0x4A

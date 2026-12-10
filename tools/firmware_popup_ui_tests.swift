@@ -139,11 +139,22 @@ final class FirmwarePopupUITests: XCTestCase {
             .matching(identifier: "switch-card-EAP").firstMatch
         let summon = app.descendants(matching: .any)
             .matching(identifier: "switch-card-SUMMON").firstMatch
+        let apAutoClose = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "开启时会自动关闭 EAP 界面层级注入")
+        ).firstMatch
+        let eapAutoClose = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "开启时会自动关闭 AP 自动变道")
+        ).firstMatch
         try reveal(eap, in: content)
         try reveal(summon, in: content)
         try require("EAP and Summon additions appear in the switch list") {
             eap.exists && summon.exists
         }
+        try require("AP and EAP explain reciprocal automatic close") {
+            apAutoClose.exists && eapAutoClose.exists
+        }
+        XCTAssertFalse(app.images.matching(identifier: "lightbulb.fill").firstMatch.exists,
+                       "The feature notice no longer displays a lightbulb icon")
         capture("switch-added-eap-summon")
     }
     private func waitForFirmwareContent() throws {
