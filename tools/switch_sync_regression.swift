@@ -1088,9 +1088,11 @@ struct SwitchSyncRegression {
                     ble.deviceFlags = mask == 0x01 ? 0xFA : 0xDB
                     if direct { await engine.setR79Flag(mask, on: true) }
                     else { await engine.toggle(mask == 0x01 ? "AP_293" : "EAP") }
-                    let expected: UInt8 = mask == 0x01 ? 0xDB : 0xFA
-                    try rulesCheck(ble.writes == [expected] && engine.flags == expected && engine.intentFlags == expected,
-                                   "write did not use fresh external flags for bilateral exclusion")
+                    let freshFlags: UInt8 = mask == 0x01 ? 0xFA : 0xDB
+                    try rulesCheck(ble.writes.isEmpty && engine.flags == freshFlags && engine.intentFlags == freshFlags,
+                                   "write did not preserve fresh AP/EAP conflict state")
+                    try rulesCheck(ble.logs.contains { $0.contains("互斥") || $0.contains("冲突") },
+                                   "fresh AP/EAP conflict did not report feedback")
                     cases.append("\(channel)_fresh_\(direct ? "raw" : "named")_\(mask)")
                 }
             }
