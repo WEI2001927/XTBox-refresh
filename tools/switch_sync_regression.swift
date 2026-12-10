@@ -802,6 +802,7 @@ struct SwitchSyncRegression {
         for index in 0..<8 where selected[index] { cells[index] = on }
         if on && opensAP { cells[5] = false }
         if on && opensEAP { cells[0] = false }
+        if cells[0] && cells[5] { return nil }
         return UInt8(cells.enumerated().reduce(0) { $0 + ($1.element ? 1 << $1.offset : 0) })
     }
 
@@ -1330,7 +1331,7 @@ struct SwitchSyncRegression {
                 for desiredOn in [false, true] {
                     let target = referenceNamedTarget(flags, key, on: desiredOn)
                     try check(XTBoxEngine.switchTarget(flags,key,on:desiredOn) == target,
-                              "pure toggle target changed mutual exclusion, inverse, prerequisite, or unrelated bits")
+                              "pure target mismatch flags=0x\(String(raw, radix: 16)) key=\(key) on=\(desiredOn) expected=\(String(describing: target)) actual=\(String(describing: XTBoxEngine.switchTarget(flags,key,on:desiredOn)))")
                 }
             }
         }
