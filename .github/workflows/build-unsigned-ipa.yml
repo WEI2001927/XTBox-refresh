@@ -56,7 +56,7 @@ jobs:
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: List project (diagnostics)
-        run: xcodebuild -list -project XTBox.xcodeproj
+        run: xcodebuild -list -project XiaoteBox.xcodeproj
 
       - name: Regression test actual switch engine and BLE queue
         id: core_regression
@@ -64,15 +64,15 @@ jobs:
           set -euo pipefail
           mkdir -p check/regressions
           xcrun swiftc -swift-version 5 -parse-as-library \
-            XTBox/Core/XTBoxCore.swift \
-            XTBox/Core/XTFirmwareCatalog.swift \
-            XTBox/Core/XTBoxEngine.swift \
+            XiaoteBox/Core/XiaoteBoxCore.swift \
+            XiaoteBox/Core/XTFirmwareCatalog.swift \
+            XiaoteBox/Core/XiaoteBoxEngine.swift \
             tools/switch_sync_regression.swift \
             -o check/regressions/switch-sync
           check/regressions/switch-sync | tee check/regressions/switch-sync.log
           xcrun swiftc -swift-version 5 -parse-as-library \
-            XTBox/Core/XTBoxCore.swift \
-            XTBox/Core/XTBoxBLE.swift \
+            XiaoteBox/Core/XiaoteBoxCore.swift \
+            XiaoteBox/Core/XiaoteBoxBLE.swift \
             tools/ble_reply_regression.swift \
             -o check/regressions/ble-reply
           check/regressions/ble-reply | tee check/regressions/ble-reply.log
@@ -81,7 +81,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: xtbox-core-regression-evidence
+          name: xiaote-box-core-regression-evidence
           path: |
             check/regressions/*.log
             check/build-mode.json
@@ -101,9 +101,9 @@ jobs:
             build-ui/SDKStatCaches.noindex
             build/ModuleCache.noindex
             build/SDKStatCaches.noindex
-          key: ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-xiaote-box-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-
+            ${{ runner.os }}-${{ runner.arch }}-xiaote-box-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-
 
       - name: Prepare iPhone 13 Pro Max simulator
         if: ${{ inputs.build_mode == 'full' }}
@@ -165,8 +165,8 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild build-for-testing \
-            -project XTBox.xcodeproj \
-            -scheme XTBox \
+            -project XiaoteBox.xcodeproj \
+            -scheme XiaoteBox \
             -configuration Debug \
             -sdk iphonesimulator \
             -destination "platform=iOS Simulator,id=${FIRMWARE_UI_SIMULATOR_UDID:?}" \
@@ -187,15 +187,15 @@ jobs:
           xcrun simctl bootstatus "$simulator" -b
           set +e
           xcodebuild test-without-building \
-            -project XTBox.xcodeproj \
-            -scheme XTBox \
+            -project XiaoteBox.xcodeproj \
+            -scheme XiaoteBox \
             -configuration Debug \
             -sdk iphonesimulator \
             -destination "platform=iOS Simulator,id=$simulator" \
             -derivedDataPath build-ui \
             -resultBundlePath check/firmware-ui-attempt-1.xcresult \
             -parallel-testing-enabled NO \
-            -only-testing:XTBoxUITests/FirmwarePopupUITests \
+            -only-testing:XiaoteBoxUITests/FirmwarePopupUITests \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -217,7 +217,7 @@ jobs:
           ax_timeout = "Timed out waiting for AX loaded notification"
           if runner_init not in text or ax_timeout not in text:
               raise SystemExit(1)
-          if "Test Case '-[XTBoxUITests." in text:
+          if "Test Case '-[XiaoteBoxUITests." in text:
               raise SystemExit(1)
           print("Confirmed XCTest Runner AX initialization timeout before any UI test case")
           PY
@@ -233,15 +233,15 @@ jobs:
           xcrun simctl bootstatus "$simulator" -b
           set +e
           xcodebuild test-without-building \
-            -project XTBox.xcodeproj \
-            -scheme XTBox \
+            -project XiaoteBox.xcodeproj \
+            -scheme XiaoteBox \
             -configuration Debug \
             -sdk iphonesimulator \
             -destination "platform=iOS Simulator,id=$simulator" \
             -derivedDataPath build-ui \
             -resultBundlePath check/firmware-ui.xcresult \
             -parallel-testing-enabled NO \
-            -only-testing:XTBoxUITests/FirmwarePopupUITests \
+            -only-testing:XiaoteBoxUITests/FirmwarePopupUITests \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -278,7 +278,7 @@ jobs:
         if: ${{ always() && inputs.build_mode == 'full' }}
         uses: actions/upload-artifact@v4
         with:
-          name: xtbox-firmware-ui-regression
+          name: xiaote-box-firmware-ui-regression
           path: |
             check/firmware-ui.xcresult
             check/firmware-ui-attempt-1.xcresult
@@ -300,8 +300,8 @@ jobs:
         id: release_build
         run: |
           xcodebuild \
-            -project XTBox.xcodeproj \
-            -scheme XTBox \
+            -project XiaoteBox.xcodeproj \
+            -scheme XiaoteBox \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -318,28 +318,28 @@ jobs:
         run: |
           cd build/Build/Products/Release-iphoneos
           mkdir -p Payload
-          cp -R XTBox.app Payload/
-          zip -qr "$GITHUB_WORKSPACE/小特盒子2.0.ipa" Payload
-          ls -la "$GITHUB_WORKSPACE/小特盒子2.0.ipa"
-          unzip -l "$GITHUB_WORKSPACE/小特盒子2.0.ipa" | head -20
+          cp -R XiaoteBox.app Payload/
+          zip -qr "$GITHUB_WORKSPACE/XiaoteBox-2.0-unsigned.ipa" Payload
+          ls -la "$GITHUB_WORKSPACE/XiaoteBox-2.0-unsigned.ipa"
+          unzip -l "$GITHUB_WORKSPACE/XiaoteBox-2.0-unsigned.ipa" | head -20
 
       - name: Verify binary
         if: ${{ !cancelled() && steps.package_ipa.outcome == 'success' }}
         id: verify_binary
         run: |
-          unzip -o -q 小特盒子2.0.ipa -d check
-          file check/Payload/XTBox.app/XTBox
-          lipo check/Payload/XTBox.app/XTBox -verify_arch arm64
+          unzip -o -q XiaoteBox-2.0-unsigned.ipa -d check
+          file check/Payload/XiaoteBox.app/XiaoteBox
+          lipo check/Payload/XiaoteBox.app/XiaoteBox -verify_arch arm64
 
       - name: Verify bundled firmware
         if: ${{ !cancelled() && steps.verify_binary.outcome == 'success' }}
         id: verify_firmware
         run: |
           set -euo pipefail
-          DIR=check/Payload/XTBox.app/Firmware
+          DIR=check/Payload/XiaoteBox.app/Firmware
           if [ ! -d "$DIR" ]; then
             echo "::error::内置固件目录没进包：$DIR 不存在"
-            find check/Payload/XTBox.app -maxdepth 1 -type d -o -maxdepth 1 -name '*.bin' | sort
+            find check/Payload/XiaoteBox.app -maxdepth 1 -type d -o -maxdepth 1 -name '*.bin' | sort
             exit 1
           fi
           N=$(ls -1 "$DIR"/*.bin | wc -l | tr -d ' ')
@@ -354,14 +354,14 @@ jobs:
         if: ${{ !cancelled() && steps.verify_firmware.outcome == 'success' }}
         id: verify_size
         run: |
-          du -sh check/Payload/XTBox.app
-          du -sh 小特盒子2.0.ipa
+          du -sh check/Payload/XiaoteBox.app
+          du -sh XiaoteBox-2.0-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.verify_binary.outcome == 'success' && steps.verify_firmware.outcome == 'success' }}
         with:
-          name: xtbox-2.0-unsigned-ipa
-          path: 小特盒子2.0.ipa
+          name: xiaote-box-2.0-unsigned-ipa
+          path: XiaoteBox-2.0-unsigned.ipa
           retention-days: 30
 
       - name: Save compiled module cache
@@ -375,10 +375,10 @@ jobs:
             build-ui/SDKStatCaches.noindex
             build/ModuleCache.noindex
             build/SDKStatCaches.noindex
-          key: ${{ runner.os }}-${{ runner.arch }}-xtbox-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}
+          key: ${{ runner.os }}-${{ runner.arch }}-xiaote-box-modules-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}
 
       - name: Release on tag
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: 小特盒子2.0.ipa
+          files: XiaoteBox-2.0-unsigned.ipa

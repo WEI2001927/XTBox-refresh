@@ -1,6 +1,6 @@
 //
-//  XTBoxBLE.swift
-//  小特盒子2.0
+//  XiaoteBoxBLE.swift
+//  Xiaote Box 2.0
 //
 //  Web Bluetooth 那一层的原生对应物：设备过滤、GATT 发现、订阅、串行写队列、请求-应答
 //
@@ -132,7 +132,7 @@ final class XTWriteQueue {
 
 // MARK: - BLE 主类
 
-final class XTBoxBLE: NSObject, ObservableObject {
+final class XiaoteBoxBLE: NSObject, ObservableObject {
 
     // 对外状态
     @Published private(set) var state: XTConnState = .idle
@@ -531,7 +531,7 @@ final class XTBoxBLE: NSObject, ObservableObject {
 
 // MARK: - CBCentralManagerDelegate
 
-extension XTBoxBLE: CBCentralManagerDelegate {
+extension XiaoteBoxBLE: CBCentralManagerDelegate {
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
@@ -601,7 +601,7 @@ extension XTBoxBLE: CBCentralManagerDelegate {
 
 // MARK: - CBPeripheralDelegate
 
-extension XTBoxBLE: CBPeripheralDelegate {
+extension XiaoteBoxBLE: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard !userDisconnected, self.peripheral?.identifier == peripheral.identifier else { return }

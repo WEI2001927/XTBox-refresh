@@ -76,7 +76,7 @@ EXPECT = [
 # 已恢复的名称单独注明；本表仅解释历史迁移，不免除下方语料检查。
 RELABELED = [
     ("界面文案", "本地直连 · 无后端 · 数据不出口", "已删除（按要求去掉头部副标题）"),
-    ("界面文案", "XT盒子 iOS 1.0", "小特盒子 2.0（改名）"),
+    ("界面文案", "XT盒子 iOS 1.0", "Xiaote Box 2.0（改名）"),
     ("类型符号", "knownFirmwareTable", "已删除（版本对照板块下线）"),
     ("固件表", "稳定版 1.1.49（3 / Y）", "已删除（版本对照板块下线）"),
     ("固件表", "Model YL 专用 1.1.49", "已删除（版本对照板块下线）"),
@@ -130,6 +130,9 @@ ADDED = [
 # 有意修订的检查点：保留原文来源，同时允许本轮明确替换的新文案。
 # 不跳过检查、不减少检查点；匹配替换项会单独显示 REVISED，避免冒称逐字一致。
 REVISED_TEXT = {
+    "XTBoxCore": "XiaoteBoxCore",
+    "XTBoxBLE": "XiaoteBoxBLE",
+    "XTBoxEngine": "XiaoteBoxEngine",
     "服务就绪，单次写入上限 ": "服务与通知就绪，单次写入上限 ",
     "⚠️ 等待盒子重启超时；确认盒子正常后可手动解除锁定": "⚠️ 重连超时，请重新连接；本次刷写已结束，本地占用已释放",
     "危险帧守卫拦下 144/0（门控字节 ": "危险帧守卫拦下 TX 144/0",
@@ -270,8 +273,12 @@ def main():
         return 2
 
     with zipfile.ZipFile(ipa) as z:
-        name = next(n for n in z.namelist() if n.endswith("XTBox.app/XTBox"))
-        blob = z.read(name)
+        supported = {"Payload/XiaoteBox.app/XiaoteBox", "Payload/XTBox.app/XTBox"}
+        names = [n for n in z.namelist() if n in supported]
+        if len(names) != 1:
+            print("IPA 内应有且仅有一个受支持的正常应用可执行文件。")
+            return 2
+        blob = z.read(names[0])
 
     ok = miss = 0
     outcomes = dict.fromkeys(("FOUND", "REVISED", "RETIRED", "MISSING"), 0)

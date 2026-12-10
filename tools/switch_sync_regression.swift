@@ -50,7 +50,7 @@ enum XTBLEError: LocalizedError {
 }
 
 @MainActor
-final class XTBoxBLE: ObservableObject {
+final class XiaoteBoxBLE: ObservableObject {
     @Published var state: XTConnState = .idle {
         willSet { if newValue != state { connectionGeneration = UUID() } }
     }
@@ -261,10 +261,10 @@ struct SwitchSyncRegression {
         }
         throw XTBLEError.unexpected("async state did not settle at \(file):\(line)")
     }
-    static func connected(_ configure: (XTBoxBLE) -> Void = { _ in }) async throws -> (XTBoxBLE, XTBoxEngine) {
-        let ble = XTBoxBLE()
+    static func connected(_ configure: (XiaoteBoxBLE) -> Void = { _ in }) async throws -> (XiaoteBoxBLE, XiaoteBoxEngine) {
+        let ble = XiaoteBoxBLE()
         configure(ble)
-        let engine = XTBoxEngine(ble: ble)
+        let engine = XiaoteBoxEngine(ble: ble)
         engine.flashSleep = { try await ble.flashClock.sleep($0) }
         ble.state = .ready
         try await settle { engine.status != nil && !engine.isReading }
@@ -278,25 +278,25 @@ struct SwitchSyncRegression {
         if !condition() { throw XTBLEError.unexpected("automatic flash cleanup: " + message) }
     }
 
-    static func minimumFirmware() -> XTBoxEngine.Firmware {
+    static func minimumFirmware() -> XiaoteBoxEngine.Firmware {
         // Same complete header/vector/length/md5t fixture as the previous OTA regression.
         var bytes = [UInt8](repeating: 0, count: 0x26A)
         bytes.replaceSubrange(0..<8, with: [0x00,0x10,0x00,0x20,0x01,0x02,0x00,0x08])
         bytes[0x258] = UInt8(bytes.count & 0xFF)
         bytes[0x259] = UInt8(bytes.count >> 8)
         bytes.replaceSubrange(0x25A..<0x26A, with: Array("B0C2A8B1F45687FF".utf8))
-        return XTBoxEngine.Firmware(id: "automatic_cleanup_fixture", label: "Automatic cleanup fixture",
+        return XiaoteBoxEngine.Firmware(id: "automatic_cleanup_fixture", label: "Automatic cleanup fixture",
                                     note: "", group: "Tests", url: nil, data: bytes)
     }
 
-    static func flashPeer(_ configure: (XTBoxBLE) -> Void = { _ in }) async throws -> (XTBoxBLE, XTBoxEngine) {
+    static func flashPeer(_ configure: (XiaoteBoxBLE) -> Void = { _ in }) async throws -> (XiaoteBoxBLE, XiaoteBoxEngine) {
         let (ble, engine) = try await connected(configure)
         engine.selectedFirmware = minimumFirmware()
         engine.flashRetries = 1
         return (ble, engine)
     }
 
-    static func resumePage(_ ble: XTBoxBLE) throws {
+    static func resumePage(_ ble: XiaoteBoxBLE) throws {
         guard let (continuation, payload) = ble.heldReply else {
             throw XTBLEError.unexpected("expected a suspended state-page response")
         }
@@ -304,7 +304,7 @@ struct SwitchSyncRegression {
         continuation.resume(returning: payload)
     }
 
-    static func resumeInfo(_ ble: XTBoxBLE) throws {
+    static func resumeInfo(_ ble: XiaoteBoxBLE) throws {
         guard let continuation = ble.heldOTAInfo else {
             throw XTBLEError.unexpected("expected a suspended OTA info response")
         }
@@ -312,11 +312,11 @@ struct SwitchSyncRegression {
         continuation.resume()
     }
 
-    static func refreshedCount(_ ble: XTBoxBLE) -> Int {
+    static func refreshedCount(_ ble: XiaoteBoxBLE) -> Int {
         ble.logs.filter { $0 == "小特盒子已重新连接，状态已刷新" }.count
     }
 
-    static func pureCleanupQueries(_ ble: XTBoxBLE, since start: Int, entrances: Int) throws {
+    static func pureCleanupQueries(_ ble: XiaoteBoxBLE, since start: Int, entrances: Int) throws {
         try cleanupCheck(ble.otaEntryRequests == entrances, "cleanup started another firmware transfer")
         try cleanupCheck(ble.writes.isEmpty, "cleanup sent a switch setting")
         for frame in ble.requests.dropFirst(start) {
@@ -334,7 +334,7 @@ struct SwitchSyncRegression {
         }
     }
 
-    static func failureReleased(_ engine: XTBoxEngine) throws {
+    static func failureReleased(_ engine: XiaoteBoxEngine) throws {
         try cleanupCheck(engine.otaState == .idle && engine.otaProgress == 0,
                          "failed task retained OTA state or progress")
         try cleanupCheck(engine.otaFailed && !engine.isFinishingFlash && !engine.isReading,
@@ -343,19 +343,19 @@ struct SwitchSyncRegression {
     }
 
     static func drain() async { for _ in 0..<30 { await Task.yield() } }
-    static func finishTimers(_ ble: XTBoxBLE, _ engine: XTBoxEngine) async {
+    static func finishTimers(_ ble: XiaoteBoxBLE, _ engine: XiaoteBoxEngine) async {
         engine.ble = nil
         ble.flashClock.finish()
         await drain()
     }
-    static func timersStarted(_ ble: XTBoxBLE) async throws {
+    static func timersStarted(_ ble: XiaoteBoxBLE) async throws {
         try await settle { ble.flashClock.count(3_500_000_000) > 0 && ble.flashClock.count(180_000_000_000) > 0 }
     }
 
     static func automaticFlashCleanup() async throws {
         // Every case enters production operations; no private state setters are used.
         do {
-            let engine = XTBoxEngine()
+            let engine = XiaoteBoxEngine()
             engine.selectedFirmware = minimumFirmware()
             await engine.flash()
             try cleanupCheck(engine.otaState == .idle && !engine.isFinishingFlash && engine.status == nil,
@@ -371,7 +371,7 @@ struct SwitchSyncRegression {
             if invalid == "short_header" { data = [1,2,3] }
             if invalid == "oversize" { data = [UInt8](repeating: 0, count: XTO.maxFirmwareBytes + 1) }
             if invalid == "catalog_crc" { id = XTFirmwareCatalog.all[0].id }
-            engine.selectedFirmware = XTBoxEngine.Firmware(id: id, label: invalid, note: "", group: "Tests", url: nil, data: data)
+            engine.selectedFirmware = XiaoteBoxEngine.Firmware(id: id, label: invalid, note: "", group: "Tests", url: nil, data: data)
             let before = ble.requests.count
             await engine.flash()
             try failureReleased(engine)
@@ -536,7 +536,7 @@ struct SwitchSyncRegression {
             let (oldBLE, engine) = try await flashPeer { $0.holdNextOTAInfo = true }
             let task = Task { await engine.flash() }
             try await settle { oldBLE.heldOTAInfo != nil }
-            let freshBLE = XTBoxBLE(); freshBLE.deviceFlags = 0x48; freshBLE.diagPatched = false
+            let freshBLE = XiaoteBoxBLE(); freshBLE.deviceFlags = 0x48; freshBLE.diagPatched = false
             engine.ble = freshBLE
             engine.flashSleep = { try await freshBLE.flashClock.sleep($0) }
             freshBLE.state = .ready
@@ -819,7 +819,7 @@ struct SwitchSyncRegression {
         if !condition() { throw XTBLEError.unexpected("switch rules: " + message) }
     }
 
-    static func settingFrameCount(_ ble: XTBoxBLE) -> Int {
+    static func settingFrameCount(_ ble: XiaoteBoxBLE) -> Int {
         ble.requests.filter { frame in
             guard let info = XTFrame.inspect(frame) else { return false }
             return (info.cmd == 0x82 && info.sub == 0x01)
@@ -828,7 +828,7 @@ struct SwitchSyncRegression {
         }.count
     }
 
-    static func switchSuccessCount(_ ble: XTBoxBLE) -> Int {
+    static func switchSuccessCount(_ ble: XiaoteBoxBLE) -> Int {
         ble.logs.filter { $0.contains("回读一致") || $0.contains("全部关闭完成") }.count
     }
 
@@ -931,16 +931,16 @@ struct SwitchSyncRegression {
             for key in keys {
                 for on in [false, true] {
                     let expected = referenceNamedTarget(flags, key, on: on)
-                    let actual = XTBoxEngine.switchTarget(flags, key, on: on)
+                    let actual = XiaoteBoxEngine.switchTarget(flags, key, on: on)
                     try rulesCheck(actual == expected,
                                    "named oracle differs flags=\(raw) key=\(key) on=\(on)")
-                    if let actual, let mask = XTBoxEngine.flagMask(key) {
+                    if let actual, let mask = XiaoteBoxEngine.flagMask(key) {
                         let pairedMask: UInt8 = on && key == "AP_293" ? 0x20 :
                             on && key == "EAP" ? 0x01 : 0
                         let preservedMask = ~(mask | pairedMask)
                         try rulesCheck(actual & preservedMask == flags & preservedMask,
                                        "named switch changed a bit outside its mutual-exclusion pair")
-                        try rulesCheck(XTBoxEngine.isSwitchOn(actual, key) == on,
+                        try rulesCheck(XiaoteBoxEngine.isSwitchOn(actual, key) == on,
                                        "named switch did not preserve requested logical state")
                     }
                     pureTargets += 1
@@ -949,7 +949,7 @@ struct SwitchSyncRegression {
             for mask in 0...255 {
                 for on in [false, true] {
                     let expected = referenceRawTarget(flags, mask: UInt8(mask), on: on)
-                    let actual = XTBoxEngine.switchTarget(flags, mask: UInt8(mask), on: on)
+                    let actual = XiaoteBoxEngine.switchTarget(flags, mask: UInt8(mask), on: on)
                     try rulesCheck(actual == expected, "raw oracle differs flags=\(raw) mask=\(mask) on=\(on)")
                     if let actual {
                         let pairedMask: UInt8 = on && UInt8(mask) & 0x01 != 0 ? 0x20 :
@@ -964,10 +964,10 @@ struct SwitchSyncRegression {
             }
             // Modulo/division oracle preserves only original bit cells 3 and 4.
             let expectedOff = UInt8(((raw / 8) % 2) * 8 + ((raw / 16) % 2) * 16)
-            try rulesCheck(XTBoxEngine.allOffTarget(flags) == expectedOff, "allOff oracle differs flags=\(raw)")
+            try rulesCheck(XiaoteBoxEngine.allOffTarget(flags) == expectedOff, "allOff oracle differs flags=\(raw)")
             pureTargets += 1
             for on in [false, true] {
-                try rulesCheck(XTBoxEngine.switchTarget(flags, "UNKNOWN", on: on) == nil,
+                try rulesCheck(XiaoteBoxEngine.switchTarget(flags, "UNKNOWN", on: on) == nil,
                                "unknown named target was accepted")
                 pureTargets += 1
             }
@@ -988,10 +988,10 @@ struct SwitchSyncRegression {
                     try rulesCheck(engine.recognizedSwitchValue("GOG") == true,
                                    "GOG inverse-bit ON state was not recognized")
                     await engine.toggle("GOG")
-                    try rulesCheck(ble.writes == [0x08] && !XTBoxEngine.isSwitchOn(engine.flags, "GOG"),
+                    try rulesCheck(ble.writes == [0x08] && !XiaoteBoxEngine.isSwitchOn(engine.flags, "GOG"),
                                    "GOG inverse-bit toggle did not change only bit 0x08")
                     await engine.toggle("GOG")
-                    try rulesCheck(ble.writes == [0x08, 0x00] && XTBoxEngine.isSwitchOn(engine.flags, "GOG"),
+                    try rulesCheck(ble.writes == [0x08, 0x00] && XiaoteBoxEngine.isSwitchOn(engine.flags, "GOG"),
                                    "GOG inverse-bit reopen did not clear bit 0x08")
                     ble.deviceFlags = fresh
                     await engine.allOff()
@@ -1159,8 +1159,8 @@ struct SwitchSyncRegression {
         let assertionStart = assertions
         var cases: [String] = []
         do {
-            let ble = XTBoxBLE()
-            let engine = XTBoxEngine(ble: ble)
+            let ble = XiaoteBoxBLE()
+            let engine = XiaoteBoxEngine(ble: ble)
             try check(!engine.confirmCurrentV3Firmware() && !engine.v3FirmwareConfirmed,
                       "offline user confirmation invented V3 capability")
             try check(ble.requests.isEmpty && ble.writes.isEmpty, "offline confirmation touched BLE")
@@ -1185,9 +1185,9 @@ struct SwitchSyncRegression {
                           "EAP declaration manufactured ON instead of using device readback")
                 try check(engine.recognizedSwitchValue("SUMMON") == (initial & 0x40 != 0),
                           "V3 declaration manufactured SUMMON ON instead of device readback")
-                try check(engine.recognizedSwitchValue("GOG") == XTBoxEngine.isSwitchOn(engine.flags, "GOG"),
+                try check(engine.recognizedSwitchValue("GOG") == XiaoteBoxEngine.isSwitchOn(engine.flags, "GOG"),
                           "V3 declaration changed GOG inverse-bit state")
-                engine.selectedFirmware = XTBoxEngine.Firmware(id: "autopark_pending_file", label: "待刷文件",
+                engine.selectedFirmware = XiaoteBoxEngine.Firmware(id: "autopark_pending_file", label: "待刷文件",
                                                                note: "", group: "Tests", url: nil, data: [])
                 try check(engine.v3FirmwareConfirmed, "pending file selection changed the installed-firmware declaration")
                 var expected = initial
@@ -1326,12 +1326,12 @@ struct SwitchSyncRegression {
             let flags = UInt8(raw)
             for (index, key) in keys.enumerated() {
                 let expected = key == "GOG" ? flags & masks[index] == 0 : flags & masks[index] != 0
-                try check(XTBoxEngine.isSwitchOn(flags,key) == expected,"Engine bit table mismatch")
+                try check(XiaoteBoxEngine.isSwitchOn(flags,key) == expected,"Engine bit table mismatch")
                 try check(XTSwitch.flagOn(flags,key) == expected,"Core bit table mismatch")
                 for desiredOn in [false, true] {
                     let target = referenceNamedTarget(flags, key, on: desiredOn)
-                    try check(XTBoxEngine.switchTarget(flags,key,on:desiredOn) == target,
-                              "pure target mismatch flags=0x\(String(raw, radix: 16)) key=\(key) on=\(desiredOn) expected=\(String(describing: target)) actual=\(String(describing: XTBoxEngine.switchTarget(flags,key,on:desiredOn)))")
+                    try check(XiaoteBoxEngine.switchTarget(flags,key,on:desiredOn) == target,
+                              "pure target mismatch flags=0x\(String(raw, radix: 16)) key=\(key) on=\(desiredOn) expected=\(String(describing: target)) actual=\(String(describing: XiaoteBoxEngine.switchTarget(flags,key,on:desiredOn)))")
                 }
             }
         }
@@ -1353,7 +1353,7 @@ struct SwitchSyncRegression {
                             try check(engine.recognizedSwitchMask == 0x1F,"capability policy changed with auth bits, byte order, or channel")
                             for (index, key) in keys.enumerated() {
                                 let expected: Bool? = masks[index] & 0x1F == 0 ? nil
-                                    : XTBoxEngine.isSwitchOn(flags,key)
+                                    : XiaoteBoxEngine.isSwitchOn(flags,key)
                                 try check(engine.recognizedSwitchValue(key) == expected,
                                           "unrecognized switch appeared on/off or recognized OFF became unknown")
                             }
@@ -1403,7 +1403,7 @@ struct SwitchSyncRegression {
         let (selectionPeer, selectionEngine)=try await connected { $0.deviceFlags=0x77 }
         let selectionRequests = selectionPeer.requests.count
         for firmwareID in ["stock_pending_file","r3_eap","r4_summon","gog_patch"] {
-            selectionEngine.selectedFirmware = XTBoxEngine.Firmware(id:firmwareID,label:"待刷文件",note:"",group:"测试",url:nil,data:[])
+            selectionEngine.selectedFirmware = XiaoteBoxEngine.Firmware(id:firmwareID,label:"待刷文件",note:"",group:"测试",url:nil,data:[])
             try check(selectionEngine.recognizedSwitchMask == 0x1F,"selected firmware invented device capabilities")
             for key in ["EAP","SUMMON"] {
                 try check(selectionEngine.recognizedSwitchValue(key) == nil,"pending file unlocked unknown feature")
@@ -1415,8 +1415,8 @@ struct SwitchSyncRegression {
         // All recognized controls remain writable; confirmed OFF is a valid value, not an unknown state.
         for key in ["AP_293","TLSSC_3FD","DND","GOG","GOG_GATE"] {
             let (ble, engine)=try await connected { $0.deviceFlags=0 }
-            guard let mask = XTBoxEngine.flagMask(key) else { fatalError("missing known feature mask") }
-            let initialState = XTBoxEngine.isSwitchOn(0, key)
+            guard let mask = XiaoteBoxEngine.flagMask(key) else { fatalError("missing known feature mask") }
+            let initialState = XiaoteBoxEngine.isSwitchOn(0, key)
             try check(engine.recognizedSwitchValue(key) == initialState && engine.canEditRecognizedSwitches,
                       "confirmed initial state disabled a recognized control")
             await engine.toggle(key)
@@ -1509,8 +1509,8 @@ struct SwitchSyncRegression {
                       "allOff lost a mode bit or retained an unconfirmed/reserved feature")
         }
         // An old connection's suspended response must not overwrite a new snapshot.
-        let delayed=XTBoxBLE(); delayed.holdNextPageOne=true
-        let delayedEngine=XTBoxEngine(ble:delayed)
+        let delayed=XiaoteBoxBLE(); delayed.holdNextPageOne=true
+        let delayedEngine=XiaoteBoxEngine(ble:delayed)
         delayed.state = .ready
         try await settle { delayed.heldReply != nil }
         delayed.state = .idle

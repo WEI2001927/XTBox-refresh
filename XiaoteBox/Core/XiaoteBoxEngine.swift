@@ -1,6 +1,6 @@
 //
-//  XTBoxEngine.swift
-//  小特盒子2.0
+//  XiaoteBoxEngine.swift
+//  Xiaote Box 2.0
 //
 //  业务层：能力判定 / 开关读写 / OTA 状态机 / 固件清单
 //
@@ -9,7 +9,7 @@ import Foundation
 import Combine
 
 @MainActor
-final class XTBoxEngine: ObservableObject {
+final class XiaoteBoxEngine: ObservableObject {
 
     // MARK: 能力
 
@@ -88,7 +88,7 @@ final class XTBoxEngine: ObservableObject {
 
     // MARK: 对外状态
 
-    var ble: XTBoxBLE? { didSet { bind() } }
+    var ble: XiaoteBoxBLE? { didSet { bind() } }
 
     @Published private(set) var support: Support = .unknown
     @Published private(set) var isR3b = false
@@ -142,7 +142,7 @@ final class XTBoxEngine: ObservableObject {
     private var expectedRebootGeneration: UUID?
     private struct RebootWait {
         let id: UUID
-        let transport: XTBoxBLE
+        let transport: XiaoteBoxBLE
         let deviceID: UUID?
         let userDisconnectGeneration: UUID
     }
@@ -150,7 +150,7 @@ final class XTBoxEngine: ObservableObject {
     private var rebootWaitTransportGeneration: UUID?
     private var flashUserDisconnectGeneration: UUID?
 
-    init(ble: XTBoxBLE? = nil) {
+    init(ble: XiaoteBoxBLE? = nil) {
         self.ble = ble
         bind()
     }
@@ -254,12 +254,12 @@ final class XTBoxEngine: ObservableObject {
         ble?.covertConfirmed = false
     }
 
-    private func readIsCurrent(_ id: UUID, on transport: XTBoxBLE) -> Bool {
+    private func readIsCurrent(_ id: UUID, on transport: XiaoteBoxBLE) -> Bool {
         readRequestID == id && ble === transport && transport.state == .ready
             && readTransportGeneration == transport.connectionGeneration && !Task.isCancelled
     }
 
-    private func feedbackIsCurrent(session: UUID, generation: UUID, on transport: XTBoxBLE) -> Bool {
+    private func feedbackIsCurrent(session: UUID, generation: UUID, on transport: XiaoteBoxBLE) -> Bool {
         connectionID == session && ble === transport && transport.connectionGeneration == generation
             && transport.state == .ready && !Task.isCancelled
     }
@@ -374,7 +374,7 @@ final class XTBoxEngine: ObservableObject {
         isVr4 = XTSwitch.isVr4(v)
     }
 
-    private func readSwitchPages(channel ch: Channel, id: UUID, on ble: XTBoxBLE) async -> Bool {
+    private func readSwitchPages(channel ch: Channel, id: UUID, on ble: XiaoteBoxBLE) async -> Bool {
         let covert = ch == .covert
         readStage = covert ? "正在查询开关状态（144/0）" : "正在查询开关状态（0x82/2）"
         var pages: [XTSwitch.Page?] = []
@@ -749,7 +749,7 @@ final class XTBoxEngine: ObservableObject {
     }
 
     private func flashIsCurrent(_ id: UUID, session: UUID, generation: UUID,
-                                userGeneration: UUID, on transport: XTBoxBLE) -> Bool {
+                                userGeneration: UUID, on transport: XiaoteBoxBLE) -> Bool {
         flashRequestID == id && connectionID == session && ble === transport
             && transport.connectionGeneration == generation
             && transport.userDisconnectGeneration == userGeneration
@@ -758,7 +758,7 @@ final class XTBoxEngine: ObservableObject {
 
     /// Release OTA ownership before the one optional pure read; its independent token
     /// keeps new flash/switch/ordinary reads interlocked until cleanup actually exits.
-    private func finishFlashFailure(_ message: String, id: UUID, on transport: XTBoxBLE,
+    private func finishFlashFailure(_ message: String, id: UUID, on transport: XiaoteBoxBLE,
                                     logMessage: String? = nil) async {
         guard flashRequestID == id, ble === transport else { return }
         flashRequestID = nil
@@ -837,7 +837,7 @@ final class XTBoxEngine: ObservableObject {
     }
 
     private func finishFlashSuccess(id: UUID, deviceID: UUID?, userGeneration: UUID,
-                                    on transport: XTBoxBLE) {
+                                    on transport: XiaoteBoxBLE) {
         guard flashRequestID == id, ble === transport,
               transport.userDisconnectGeneration == userGeneration else { return }
         flashRequestID = nil

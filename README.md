@@ -1,4 +1,6 @@
-# XTBox · iOS 复刻工程
+# XTBox-refresh · iOS 复刻工程
+
+App 显示名称：**Xiaote Box 2.0**。使用 `XiaoteBox.xcodeproj` 与 `XiaoteBox` Scheme；Bundle ID 为 `cn.yige5d.xt`，保持不变。
 
 从 `XTBox-1.0-unsigned.ipa` 的二进制里反推出来的、**可自行编译**的 SwiftUI 工程。
 没有原始源码，全部依据：Mach-O 符号表（10768 条，其中 XTBox 模块 1624 条）、
@@ -6,7 +8,7 @@
 
 - 目标：在自己 Mac 上 `xcodebuild` 出功能等价的 App，自己签名装到 iPhone。
 - 原始逆向基线曾核对 **54 / 54** 常量。当前 [parity 检查](tools/parity_check.py) 保留原版 / 镜像站 / 安全须知 **43 / 25 / 5** 个来源检查点，明确区分 `FOUND`、`REVISED`、`RETIRED`、`MISSING`；本轮移除的手动恢复入口单独列为 `RETIRED`，不算成仍存在的界面功能。build26 的界面文案与层级按设计审计修订；内置固件资源保持逐字节一致。历史 parity 语料用于追踪原版来源，新增设计的正确性由对应 UI 与核心回归检查。
-- **内置 12 个固件**（合计 653,224 B，`XTBox/Resources/Firmware/`）：装上一打开就能在「固件」页
+- **内置 12 个固件**（合计 653,224 B，`XiaoteBox/Resources/Firmware/`）：装上一打开就能在「固件」页
   直接点选刷写，不用再往手机里传 `.bin`。每个固件都过了长度 / CRC32 / md5t 三重校验，
   App 启动时会再核一遍：`python3 tools/check_bundled_firmware.py`。
 
@@ -26,7 +28,7 @@
 
 「运行日志」入口移至「固件」页卡片下方、底部导航上方；默认收起，点开后在固件页向上展开。日志浮层避开固件选择入口与刷写参数/进度/确认操作区，并保留常显刷写警示和底部导航；打开日志时关闭固件抽屉，避免两个浮层重叠。「诊断」页继续独立显示设备回报、App 本地记录、扩展诊断和通信通道，不显示第二份日志入口。简洁／详细、复制、导出、跟随最新及日志缓冲行为保持不变。
 
-「固件」「预检」「刷写参数」从各自入口下方向下展开，向上收起；「运行日志」在诊断页保持向上展开、向下收起。此版本已用 quick 模式构建并交付 arm64 未签名 IPA；见 [build23 快速构建报告](../XTBox-build23-快速构建报告.md)。
+「固件」「预检」「刷写参数」从各自入口下方向下展开，向上收起；「运行日志」在诊断页保持向上展开、向下收起。此版本已用 quick 模式构建并交付 arm64 未签名 IPA；见 [build23 快速构建报告](<../../03-历史构建/build23/XTBox-build23-快速构建报告.md>)。
 
 ## 已交付基线 · 2.0 (22)：运行日志加高，统一抽屉动画
 
@@ -139,36 +141,37 @@ build7 Actions run 47681956731 用时 644 秒。build8 run 47685388597 用时 78
 ## 一分钟构建
 
 ```bash
-cd XTBox-replica
-open XTBox.xcodeproj
+cd XiaoteBox
+open XiaoteBox.xcodeproj
 ```
 
-Xcode → 选中 `XTBox` target → **Signing & Capabilities**：
+Xcode → 选中 `XiaoteBox` target → **Signing & Capabilities**：
 把 `PRODUCT_BUNDLE_IDENTIFIER`（默认 `cn.yige5d.xt`，与原版 `cn.niumark.xtbox` 不同，可共存）改成你自己的，
 选上你的开发者 Team（免费 Apple ID 也行，7 天有效）。然后 `⌘R` 到真机。
 
 命令行：
 
 ```bash
-xcodebuild -project XTBox.xcodeproj -scheme XTBox \
+xcodebuild -project XiaoteBox.xcodeproj -scheme XiaoteBox \
   -configuration Release -sdk iphoneos \
   -destination 'generic/platform=iOS' \
   DEVELOPMENT_TEAM=YOURTEAMID \
   -derivedDataPath build
 ```
 
-产物：`build/Build/Products/Release-iphoneos/XTBox.app`
-打包成 ipa：
+产物：`build/Build/Products/Release-iphoneos/XiaoteBox.app`
+未签名本地打包（需 macOS 和 Xcode）：
 
 ```bash
-mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/XTBox.app Payload/
-zip -qr XTBox-1.0-rebuilt.ipa Payload
+bash scripts/make-ipa.sh '/path/to/交付批次目录'
 ```
+
+默认在本工作区的 `02-交付/XiaoteBox-delivery/` 新建本地批次；独立克隆可传入输出目录。产物为 `XiaoteBox-2.0-unsigned.ipa`。云端 `quick`／`full` 请使用 [GitHub Actions 构建说明](<docs/GitHub-Actions-从零开始.md>)；只有后者跑完整模拟器 UI 验收。
 
 没有 Xcode 但装了 XcodeGen 时：
 
 ```bash
-xcodegen generate && open XTBox.xcodeproj
+xcodegen generate && open XiaoteBox.xcodeproj
 ```
 
 ---
@@ -176,14 +179,14 @@ xcodegen generate && open XTBox.xcodeproj
 ## 目录
 
 ```
-XTBox-replica/
-├─ XTBox.xcodeproj/          手写 pbxproj（objectVersion 56，Xcode 14+ 可开）
+XiaoteBox/
+├─ XiaoteBox.xcodeproj/          手写 pbxproj（objectVersion 56，Xcode 14+ 可开）
 ├─ project.yml               XcodeGen 备用生成器
-├─ XTBox/
-│  ├─ App/XTBoxApp.swift      @main
-│  ├─ Core/XTBoxCore.swift    UUID / 帧 / CRC32 / 开关位 / 状态页 / OTA 帧 / 分帧
-│  ├─ Core/XTBoxBLE.swift     CoreBluetooth：扫描·GATT·串行写队列·请求应答·危险帧守卫
-│  ├─ Core/XTBoxEngine.swift  能力判定 / 开关读写 / OTA 状态机 / 固件清单
+├─ XiaoteBox/
+│  ├─ App/XiaoteBoxApp.swift      @main
+│  ├─ Core/XiaoteBoxCore.swift    UUID / 帧 / CRC32 / 开关位 / 状态页 / OTA 帧 / 分帧
+│  ├─ Core/XiaoteBoxBLE.swift     CoreBluetooth：扫描·GATT·串行写队列·请求应答·危险帧守卫
+│  ├─ Core/XiaoteBoxEngine.swift  能力判定 / 开关读写 / OTA 状态机 / 固件清单
 │  ├─ UI/ContentView.swift    主题·Card·SwitchPill·StatusPill·四个板块·底部 Dock
 │  ├─ UI/DocumentPicker.swift 选 .bin（自定义 UTI cn.yige5d.xt.firmware）
 │  ├─ UI/ShareSheet.swift     导出诊断日志

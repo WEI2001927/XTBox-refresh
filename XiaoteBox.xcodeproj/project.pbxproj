@@ -7,11 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		CC00000000000000000000B1 /* XTBoxApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F1 /* XTBoxApp.swift */; };
+		CC00000000000000000000B1 /* XiaoteBoxApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F1 /* XiaoteBoxApp.swift */; };
 		CC00000000000000000000B2 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F2 /* ContentView.swift */; };
-		CC00000000000000000000B3 /* XTBoxCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F3 /* XTBoxCore.swift */; };
-		CC00000000000000000000B4 /* XTBoxBLE.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F4 /* XTBoxBLE.swift */; };
-		CC00000000000000000000B5 /* XTBoxEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F5 /* XTBoxEngine.swift */; };
+		CC00000000000000000000B3 /* XiaoteBoxCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F3 /* XiaoteBoxCore.swift */; };
+		CC00000000000000000000B4 /* XiaoteBoxBLE.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F4 /* XiaoteBoxBLE.swift */; };
+		CC00000000000000000000B5 /* XiaoteBoxEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F5 /* XiaoteBoxEngine.swift */; };
 		CC00000000000000000000B6 /* DocumentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F6 /* DocumentPicker.swift */; };
 		CC00000000000000000000B7 /* ShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F7 /* ShareSheet.swift */; };
 		CC00000000000000000000B8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F8 /* Assets.xcassets */; };
@@ -26,17 +26,17 @@
 			containerPortal = AA00000000000000000000A1 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = AA00000000000000000000A2;
-			remoteInfo = XTBox;
+			remoteInfo = XiaoteBox;
 		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		BB00000000000000000000A5 /* XTBox.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = XTBox.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		BB00000000000000000000F1 /* XTBoxApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTBoxApp.swift; sourceTree = "<group>"; };
+		BB00000000000000000000A5 /* XiaoteBox.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = XiaoteBox.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB00000000000000000000F1 /* XiaoteBoxApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XiaoteBoxApp.swift; sourceTree = "<group>"; };
 		BB00000000000000000000F2 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		BB00000000000000000000F3 /* XTBoxCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTBoxCore.swift; sourceTree = "<group>"; };
-		BB00000000000000000000F4 /* XTBoxBLE.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTBoxBLE.swift; sourceTree = "<group>"; };
-		BB00000000000000000000F5 /* XTBoxEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTBoxEngine.swift; sourceTree = "<group>"; };
+		BB00000000000000000000F3 /* XiaoteBoxCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XiaoteBoxCore.swift; sourceTree = "<group>"; };
+		BB00000000000000000000F4 /* XiaoteBoxBLE.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XiaoteBoxBLE.swift; sourceTree = "<group>"; };
+		BB00000000000000000000F5 /* XiaoteBoxEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XiaoteBoxEngine.swift; sourceTree = "<group>"; };
 		BB00000000000000000000F6 /* DocumentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentPicker.swift; sourceTree = "<group>"; };
 		BB00000000000000000000F7 /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheet.swift; sourceTree = "<group>"; };
 		BB00000000000000000000F8 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -44,7 +44,7 @@
 		BB00000000000000000000FA /* XTFirmwareCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTFirmwareCatalog.swift; sourceTree = "<group>"; };
 		BB00000000000000000000FB /* Firmware */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Firmware; sourceTree = "<group>"; };
 		D10000000000000000000002 /* firmware_popup_ui_tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = firmware_popup_ui_tests.swift; sourceTree = "<group>"; };
-		D10000000000000000000003 /* XTBoxUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = XTBoxUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		D10000000000000000000003 /* XiaoteBoxUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = XiaoteBoxUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -67,7 +67,7 @@
 		AA00000000000000000000A3 = {
 			isa = PBXGroup;
 			children = (
-				AA00000000000000000000D1 /* XTBox */,
+				AA00000000000000000000D1 /* XiaoteBox */,
 				D10000000000000000000005 /* UI Tests */,
 				AA00000000000000000000A4 /* Products */,
 			);
@@ -76,13 +76,13 @@
 		AA00000000000000000000A4 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				BB00000000000000000000A5 /* XTBox.app */,
-				D10000000000000000000003 /* XTBoxUITests.xctest */,
+				BB00000000000000000000A5 /* XiaoteBox.app */,
+				D10000000000000000000003 /* XiaoteBoxUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
-		AA00000000000000000000D1 /* XTBox */ = {
+		AA00000000000000000000D1 /* XiaoteBox */ = {
 			isa = PBXGroup;
 			children = (
 				AA00000000000000000000D2 /* App */,
@@ -90,13 +90,13 @@
 				AA00000000000000000000D4 /* UI */,
 				AA00000000000000000000D5 /* Resources */,
 			);
-			path = XTBox;
+			path = XiaoteBox;
 			sourceTree = "<group>";
 		};
 		AA00000000000000000000D2 /* App */ = {
 			isa = PBXGroup;
 			children = (
-				BB00000000000000000000F1 /* XTBoxApp.swift */,
+				BB00000000000000000000F1 /* XiaoteBoxApp.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -104,9 +104,9 @@
 		AA00000000000000000000D3 /* Core */ = {
 			isa = PBXGroup;
 			children = (
-				BB00000000000000000000F3 /* XTBoxCore.swift */,
-				BB00000000000000000000F4 /* XTBoxBLE.swift */,
-				BB00000000000000000000F5 /* XTBoxEngine.swift */,
+				BB00000000000000000000F3 /* XiaoteBoxCore.swift */,
+				BB00000000000000000000F4 /* XiaoteBoxBLE.swift */,
+				BB00000000000000000000F5 /* XiaoteBoxEngine.swift */,
 				BB00000000000000000000FA /* XTFirmwareCatalog.swift */,
 			);
 			path = Core;
@@ -142,9 +142,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		AA00000000000000000000A2 /* XTBox */ = {
+		AA00000000000000000000A2 /* XiaoteBox */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = AA00000000000000000000E2 /* Build configuration list for PBXNativeTarget "XTBox" */;
+			buildConfigurationList = AA00000000000000000000E2 /* Build configuration list for PBXNativeTarget "XiaoteBox" */;
 			buildPhases = (
 				AA00000000000000000000C1 /* Sources */,
 				AA00000000000000000000C3 /* Frameworks */,
@@ -154,14 +154,14 @@
 			);
 			dependencies = (
 			);
-			name = XTBox;
-			productName = XTBox;
-			productReference = BB00000000000000000000A5 /* XTBox.app */;
+			name = XiaoteBox;
+			productName = XiaoteBox;
+			productReference = BB00000000000000000000A5 /* XiaoteBox.app */;
 			productType = "com.apple.product-type.application";
 		};
-		D10000000000000000000001 /* XTBoxUITests */ = {
+		D10000000000000000000001 /* XiaoteBoxUITests */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = D1000000000000000000000D /* Build configuration list for PBXNativeTarget "XTBoxUITests" */;
+			buildConfigurationList = D1000000000000000000000D /* Build configuration list for PBXNativeTarget "XiaoteBoxUITests" */;
 			buildPhases = (
 				D10000000000000000000006 /* Sources */,
 				D10000000000000000000007 /* Frameworks */,
@@ -169,9 +169,9 @@
 			);
 			buildRules = ();
 			dependencies = (D1000000000000000000000A /* PBXTargetDependency */);
-			name = XTBoxUITests;
-			productName = XTBoxUITests;
-			productReference = D10000000000000000000003 /* XTBoxUITests.xctest */;
+			name = XiaoteBoxUITests;
+			productName = XiaoteBoxUITests;
+			productReference = D10000000000000000000003 /* XiaoteBoxUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 /* End PBXNativeTarget section */
@@ -193,7 +193,7 @@
 					};
 				};
 			};
-			buildConfigurationList = AA00000000000000000000E1 /* Build configuration list for PBXProject "XTBox" */;
+			buildConfigurationList = AA00000000000000000000E1 /* Build configuration list for PBXProject "XiaoteBox" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = zh_CN;
 			hasScannedForEncodings = 0;
@@ -206,8 +206,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				AA00000000000000000000A2 /* XTBox */,
-				D10000000000000000000001 /* XTBoxUITests */,
+				AA00000000000000000000A2 /* XiaoteBox */,
+				D10000000000000000000001 /* XiaoteBoxUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -235,11 +235,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				CC00000000000000000000B1 /* XTBoxApp.swift in Sources */,
+				CC00000000000000000000B1 /* XiaoteBoxApp.swift in Sources */,
 				CC00000000000000000000B2 /* ContentView.swift in Sources */,
-				CC00000000000000000000B3 /* XTBoxCore.swift in Sources */,
-				CC00000000000000000000B4 /* XTBoxBLE.swift in Sources */,
-				CC00000000000000000000B5 /* XTBoxEngine.swift in Sources */,
+				CC00000000000000000000B3 /* XiaoteBoxCore.swift in Sources */,
+				CC00000000000000000000B4 /* XiaoteBoxBLE.swift in Sources */,
+				CC00000000000000000000B5 /* XiaoteBoxEngine.swift in Sources */,
 				CC00000000000000000000B9 /* XTFirmwareCatalog.swift in Sources */,
 				CC00000000000000000000B6 /* DocumentPicker.swift in Sources */,
 				CC00000000000000000000B7 /* ShareSheet.swift in Sources */,
@@ -257,7 +257,7 @@
 /* Begin PBXTargetDependency section */
 		D1000000000000000000000A /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = AA00000000000000000000A2 /* XTBox */;
+			target = AA00000000000000000000A2 /* XiaoteBox */;
 			targetProxy = D10000000000000000000009 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
@@ -318,7 +318,7 @@
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = XTBox/Resources/Info.plist;
+				INFOPLIST_FILE = XiaoteBox/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -343,7 +343,7 @@
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = XTBox/Resources/Info.plist;
+				INFOPLIST_FILE = XiaoteBox/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -375,7 +375,7 @@
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_TARGET_NAME = XTBox;
+				TEST_TARGET_NAME = XiaoteBox;
 			};
 			name = Debug;
 		};
@@ -395,14 +395,14 @@
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_TARGET_NAME = XTBox;
+				TEST_TARGET_NAME = XiaoteBox;
 			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		AA00000000000000000000E1 /* Build configuration list for PBXProject "XTBox" */ = {
+		AA00000000000000000000E1 /* Build configuration list for PBXProject "XiaoteBox" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				AA00000000000000000000E3 /* Debug */,
@@ -411,7 +411,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		AA00000000000000000000E2 /* Build configuration list for PBXNativeTarget "XTBox" */ = {
+		AA00000000000000000000E2 /* Build configuration list for PBXNativeTarget "XiaoteBox" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				AA00000000000000000000E5 /* Debug */,
@@ -420,7 +420,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		D1000000000000000000000D /* Build configuration list for PBXNativeTarget "XTBoxUITests" */ = {
+		D1000000000000000000000D /* Build configuration list for PBXNativeTarget "XiaoteBoxUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				D1000000000000000000000B /* Debug */,

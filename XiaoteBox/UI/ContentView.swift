@@ -239,8 +239,8 @@ struct ContentView: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var ble = XTBoxBLE()
-    @StateObject private var engine = XTBoxEngine()
+    @StateObject private var ble = XiaoteBoxBLE()
+    @StateObject private var engine = XiaoteBoxEngine()
     @State private var tab: DockTab
     @State private var didLoad = false
     @State private var sheet: SheetRoute?
@@ -410,7 +410,7 @@ struct ContentView: View {
                 Text(current.title).font(.title2.bold()).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                Text("小特盒子 2.0").font(.caption).foregroundStyle(Theme.dim)
+                Text("Xiaote Box 2.0").font(.caption).foregroundStyle(Theme.dim)
             }
             StatusLabel(text: ble.state.text, symbol: connectionSymbol, color: connectionColor)
                 .accessibilityIdentifier("connection.status")
@@ -756,7 +756,7 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder private func feedbackView(_ feedback: XTBoxEngine.OperationFeedback,
+    @ViewBuilder private func feedbackView(_ feedback: XiaoteBoxEngine.OperationFeedback,
                                           identifier: String) -> some View {
         if let message = feedback.message {
             HStack(alignment: .top, spacing: 8) {
@@ -1120,7 +1120,7 @@ struct ContentView: View {
         }
     }
 
-    private func firmwareRow(_ firmware: XTBoxEngine.Firmware) -> some View {
+    private func firmwareRow(_ firmware: XiaoteBoxEngine.Firmware) -> some View {
         let selected = engine.selectedFirmware?.id == firmware.id
         let parsed = fwRowText(firmware)
         return HStack(alignment: .center, spacing: 16) {
@@ -1172,20 +1172,20 @@ struct ContentView: View {
         var ok = false
     }
 
-    private func preflightKey(_ fw: XTBoxEngine.Firmware) -> String {
+    private func preflightKey(_ fw: XiaoteBoxEngine.Firmware) -> String {
         fw.url?.absoluteString ?? fw.id
     }
 
-    private func cachePreflight(_ fw: XTBoxEngine.Firmware) {
+    private func cachePreflight(_ fw: XiaoteBoxEngine.Firmware) {
         preflightCache[preflightKey(fw)] = calculatePreflight(fw)
     }
 
-    private func preflight(_ fw: XTBoxEngine.Firmware) -> FwPreflight {
+    private func preflight(_ fw: XiaoteBoxEngine.Firmware) -> FwPreflight {
         preflightCache[preflightKey(fw)] ?? calculatePreflight(fw)
     }
 
     // 预检只在载入 / 更换文件时重新算，避免每条 BLE 日志都触发整包 CRC 运算。
-    private func calculatePreflight(_ fw: XTBoxEngine.Firmware) -> FwPreflight {
+    private func calculatePreflight(_ fw: XiaoteBoxEngine.Firmware) -> FwPreflight {
         var r = FwPreflight()
         let d = fw.data
         let info = XTCrc32.info(d)
@@ -1249,14 +1249,14 @@ struct ContentView: View {
         return r
     }
 
-    private struct FwGroup { let title: String; let items: [XTBoxEngine.Firmware] }
+    private struct FwGroup { let title: String; let items: [XiaoteBoxEngine.Firmware] }
 
     private static let fwGroupOrder = ["★ 推荐先用", "实验版·表盘兼容",
                                       "V-R4 系（不连官方表盘）", "测试版 V3 / V1", "官方与回退"]
 
     private var fwTotalBytes: Int { engine.bundledFirmware.reduce(0) { $0 + $1.size } }
 
-    private func fwGroupTitle(_ fw: XTBoxEngine.Firmware) -> String {
+    private func fwGroupTitle(_ fw: XiaoteBoxEngine.Firmware) -> String {
         let id = fw.id
         if id.contains("_1130_eap331") { return "测试版 V3 / V1" }
         if id.contains("_rollback") || id.hasPrefix("A1_stock") { return "官方与回退" }
@@ -1266,7 +1266,7 @@ struct ContentView: View {
     }
 
     private var fwSections: [FwGroup] {
-        var buckets: [String: [XTBoxEngine.Firmware]] = [:]
+        var buckets: [String: [XiaoteBoxEngine.Firmware]] = [:]
         for fw in engine.bundledFirmware { buckets[fwGroupTitle(fw), default: []].append(fw) }
         return Self.fwGroupOrder.compactMap { title in
             buckets[title].map { FwGroup(title: title, items: $0) }
@@ -1312,7 +1312,7 @@ struct ContentView: View {
     }
 
     /// 标签里没有括号说明时（三个 V3 / V1），用 id 补一行短要点
-    private func fwRowText(_ fw: XTBoxEngine.Firmware) -> (title: String, sub: String) {
+    private func fwRowText(_ fw: XiaoteBoxEngine.Firmware) -> (title: String, sub: String) {
         var r = fwShortLabel(fw.label)
         guard r.sub.isEmpty else { return r }
         if fw.id.contains("eap331") {
@@ -1687,7 +1687,7 @@ struct ContentView: View {
             showImportError = true
             return
         }
-        let fw = XTBoxEngine.firmware(fromFile: url, data: data)
+        let fw = XiaoteBoxEngine.firmware(fromFile: url, data: data)
         engine.selectedFirmware = fw
         if sheet == .selection { sheet = nil }
         ble.log("已选择本地固件：\(url.lastPathComponent) · \(fw.size) 字节")
@@ -1705,7 +1705,7 @@ struct ContentView: View {
     private func exportLog() {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "xtbox-log-\(f.string(from: Date())).txt"
+        let name = "XiaoteBox-log-\(f.string(from: Date())).txt"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         do {
             try ble.logStore.exportText.write(to: url, atomically: true, encoding: .utf8)
