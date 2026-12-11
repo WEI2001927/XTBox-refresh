@@ -95,6 +95,14 @@ final class FirmwarePopupUITests: XCTestCase {
         try exercisePersistentFlashOptions()
         try verifyRuntimeLogFlow()
 
+        // Runtime-log verification ends on Diagnostics.  Return to Firmware before reopening
+        // its preflight sheet; otherwise the firmware-content scroll container is absent.
+        try require("Firmware tab remains reachable after the Diagnostics log flow") {
+            firmwareTab.exists && firmwareTab.isHittable
+        }
+        firmwareTab.tap()
+        try waitForFirmwareContent()
+
         // A closed log must never strand the real firmware controls or its sheets.
         try openFirmwarePopup("preflight")
         try closeFirmwarePopup("preflight")
