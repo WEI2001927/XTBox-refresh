@@ -64,6 +64,102 @@ final class FirmwarePopupUITests: XCTestCase {
                 requestReduceMotion: true)
     }
 
+    /// 本机导入固件的删除入口：Documents 里放一个真实文件，走「选择固件 → 垃圾桶 → 取消/确认」全流程。
+    /// 种子文件由 Debug 构建的 `-UITestSeedLocalFirmware` 启动参数写入，Release IPA 不含该代码。
+    func testLocalFirmwareDeleteFlow() throws {
+        variant = .default
+        app.launchArguments = [
+            "-AppleLanguages", "(zh-Hans)",
+            "-AppleLocale", "zh_CN",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-UIUserInterfaceStyle", "Light",
+            "-UITestSeedLocalFirmware"
+        ]
+        print("FIRMWARE_UI_VARIANT local-delete")
+        app.launch()
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let permission = springboard.alerts.firstMatch
+        if permission.waitForExistence(timeout: 3) { _ = dismissBluetoothPermission(permission) }
+
+        let firmwareTab = app.tabBars.buttons["固件"]
+        try require("固件 tab remains tappable for the local-file flow", timeout: 30) {
+            firmwareTab.exists && firmwareTab.isHittable
+        }
+        firmwareTab.tap()
+        try waitForFirmwareContent()
+
+        let seeded = "ui-test-local.bin"
+        try openFirmwarePopup("selection")
+        let selectionPopup = popup("selection")
+        let row = selectionPopup.buttons["firmware.local.\(seeded)"]
+        let deleteButton = selectionPopup.buttons["firmware.local.delete.\(seeded)"]
+        try reveal(row, in: selectionPopup.scrollViews.firstMatch)
+        try require("Seeded local firmware appears in the real selection sheet", timeout: 20) {
+            row.exists && deleteButton.exists && deleteButton.isHittable
+        }
+        XCTAssertGreaterThanOrEqual(deleteButton.frame.height, 44,
+                                    "The delete control keeps a comfortable hit region")
+        capture("local-delete-entry")
+
+        // Cancel must be a no-op: the file and its row stay in place.
+        deleteButton.tap()
+        let confirm = deleteConfirmButton()
+        try require("Deleting a local file asks for confirmation first", timeout: 10) {
+            confirm.exists && confirm.isHittable
+        }
+        capture("local-delete-confirm")
+        let cancel = deleteCancelButton()
+        cancel.tap()
+        try require("Cancelling closes the confirmation sheet", timeout: 10) {
+            !self.deleteConfirmButton().exists
+        }
+        try require("Cancelling the confirmation keeps the local file") {
+            row.exists && deleteButton.exists
+        }
+        capture("local-delete-cancelled")
+
+        // Confirm removes the file, refreshes the list, and reports the outcome inline.
+        deleteButton.tap()
+        let destructive = deleteConfirmButton()
+        try require("The confirmation reappears for the second attempt", timeout: 10) {
+            destructive.exists && destructive.isHittable
+        }
+        destructive.tap()
+        try require("The deleted local file disappears from the selection list", timeout: 20) {
+            !row.exists && !deleteButton.exists
+        }
+        let result = selectionPopup.staticTexts["firmware.local.delete-result"]
+        try require("Deletion reports its outcome inline") {
+            result.exists && result.label.contains(seeded)
+        }
+        capture("local-delete-done")
+
+        try closeFirmwarePopup("selection")
+        // The firmware page must stay usable after the file is gone.
+        try require("Firmware summary stays available after deleting a local file") {
+            let trigger = self.app.buttons["firmware.trigger.selection"]
+            return trigger.exists && trigger.isHittable
+        }
+        capture("local-delete-finished")
+    }
+
+    /// 确认按钮优先用 identifier，回落到系统 action sheet 的「删除」标题。
+    private func deleteConfirmButton() -> XCUIElement {
+        let byIdentifier = app.buttons["firmware.local.delete.confirm"]
+        if byIdentifier.exists { return byIdentifier }
+        let inSheet = app.sheets.buttons["删除"]
+        if inSheet.exists { return inSheet }
+        return app.buttons["删除"].firstMatch
+    }
+
+    /// 取消按钮同样优先限定在系统 action sheet 内，避免命中页面里的其它按钮。
+    private func deleteCancelButton() -> XCUIElement {
+        let inSheet = app.sheets.buttons["取消"]
+        if inSheet.exists { return inSheet }
+        return app.buttons["取消"].firstMatch
+    }
+
     private func run(variant: Variant, contentSize: String, appearance: String,
                      requestReduceMotion: Bool) throws {
         self.variant = variant

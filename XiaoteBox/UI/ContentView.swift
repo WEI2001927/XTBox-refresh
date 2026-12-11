@@ -247,6 +247,10 @@ struct ContentView: View {
     @State private var pendingSheet: SheetRoute?
     @State private var flashAgree = false
     @State private var localFirmware: [URL] = []
+    @State private var localDeleteTarget: URL?
+    @State private var localDeleteMessage = ""
+    @State private var localDeleteErrorMessage = ""
+    @State private var showLocalDeleteError = false
     @State private var preflightCache: [String: FwPreflight] = [:]
     @State private var shareURL: URL?
     @State private var importErrorMessage = ""
@@ -311,6 +315,9 @@ struct ContentView: View {
             engine.ble = ble
             engine.loadBundledFirmware()
             for firmware in engine.bundledFirmware { cachePreflight(firmware) }
+            #if DEBUG
+            seedLocalFirmwareForUITest()
+            #endif
             scanLocalFirmware()
         }
         .onChange(of: tab) { newTab in
@@ -806,7 +813,7 @@ struct ContentView: View {
         let firmware = engine.selectedFirmware
         let result = firmware.map { preflight($0) } ?? FwPreflight()
         return Card(title: "当前固件", badge: firmware == nil ? nil : result.verdict) {
-            Button { scanLocalFirmware(); present(.selection) } label: {
+            Button { scanLocalFirmware(); localDeleteMessage = ""; present(.selection) } label: {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(firmware.map { fwRowText($0).title } ?? "选择一个固件")
@@ -1088,16 +1095,42 @@ struct ContentView: View {
             if !localFirmware.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     sectionHeading("本机文件")
+                    Text("点右侧垃圾桶可把导入的文件从手机里删掉。")
+                        .font(.footnote).foregroundStyle(Theme.dim)
+                        .fixedSize(horizontal: false, vertical: true)
                     ForEach(localFirmware, id: \.self) { url in
-                        Button { load(url); sheet = nil } label: {
-                            Label(url.lastPathComponent, systemImage: "doc")
-                                .font(.body).foregroundStyle(Theme.textBody)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        }.buttonStyle(RowButtonStyle())
+                        HStack(spacing: 4) {
+                            Button { load(url); sheet = nil } label: {
+                                Label(url.lastPathComponent, systemImage: "doc")
+                                    .font(.body).foregroundStyle(Theme.textBody)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            }
+                            .buttonStyle(RowButtonStyle())
+                            .accessibilityIdentifier("firmware.local.\(url.lastPathComponent)")
+                            Button { localDeleteTarget = url } label: {
+                                Image(systemName: "trash")
+                                    .font(.body)
+                                    .foregroundStyle(Theme.err)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(otaBusy)
+                            .accessibilityLabel("删除本机文件")
+                            .accessibilityValue(url.lastPathComponent)
+                            .accessibilityHint("从手机里删除这个导入的固件文件")
+                            .accessibilityIdentifier("firmware.local.delete.\(url.lastPathComponent)")
+                        }
                         Divider().overlay(Theme.line)
                     }
                 }
+            }
+            if !localDeleteMessage.isEmpty {
+                Text(localDeleteMessage)
+                    .font(.footnote).foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("firmware.local.delete-result")
             }
             ForEach(fwSections, id: \.title) { group in
                 VStack(alignment: .leading, spacing: 12) {
@@ -1118,6 +1151,25 @@ struct ContentView: View {
                 .font(.footnote).foregroundStyle(Theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .confirmationDialog("删除本机固件文件？", isPresented: deleteDialogPresented,
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let url = localDeleteTarget { deleteLocalFirmware(url) }
+                localDeleteTarget = nil
+            }
+            .accessibilityIdentifier("firmware.local.delete.confirm")
+            Button("取消", role: .cancel) { localDeleteTarget = nil }
+        } message: {
+            Text(localDeleteTarget.map { "将从手机里删除 \($0.lastPathComponent)，App 列表会立即刷新。已导入到「文件」App 其他位置的原件不受影响。" } ?? "")
+        }
+        .alert("删除未完成", isPresented: $showLocalDeleteError) {
+            Button("知道了", role: .cancel) {}
+        } message: { Text(localDeleteErrorMessage) }
+    }
+
+    private var deleteDialogPresented: Binding<Bool> {
+        Binding(get: { localDeleteTarget != nil },
+                set: { if !$0 { localDeleteTarget = nil } })
     }
 
     private func firmwareRow(_ firmware: XiaoteBoxEngine.Firmware) -> some View {
@@ -1654,6 +1706,54 @@ struct ContentView: View {
             }
         }
         localFirmware = out.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    #if DEBUG
+    /// 仅 UI 测试使用：带 `-UITestSeedLocalFirmware` 启动参数时，往 Documents 放一个假固件，
+    /// 用来验收「本机文件」的删除入口。Release 构建里整段不编译。
+    private func seedLocalFirmwareForUITest() {
+        guard ProcessInfo.processInfo.arguments.contains("-UITestSeedLocalFirmware") else { return }
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let target = docs.appendingPathComponent("ui-test-local.bin")
+        guard !FileManager.default.fileExists(atPath: target.path) else { return }
+        try? Data(repeating: 0x5A, count: 4096).write(to: target, options: .atomic)
+    }
+    #endif
+
+    /// 删掉本机导入的固件文件：同名的 Documents / Inbox 副本一起清掉，再刷新列表
+    private func deleteLocalFirmware(_ url: URL) {
+        guard !otaBusy else {
+            localDeleteErrorMessage = "正在刷写固件，等盒子重连后再删文件。"
+            showLocalDeleteError = true
+            return
+        }
+        let name = url.lastPathComponent
+        let targets = localFirmware.filter { $0.lastPathComponent == name }
+        let toRemove = targets.isEmpty ? [url] : targets
+        var removed = 0
+        var lastError: String?
+        for target in toRemove {
+            do {
+                try FileManager.default.removeItem(at: target)
+                removed += 1
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        if removed == 0 {
+            let detail = lastError ?? "未知错误"
+            localDeleteErrorMessage = "删不掉 \(name)：\(detail)"
+            showLocalDeleteError = true
+            ble.log("⚠️ 删除本机固件失败：\(name) · \(detail)")
+            scanLocalFirmware()
+            return
+        }
+        if engine.selectedFirmware?.url?.lastPathComponent == name {
+            engine.selectedFirmware = nil
+        }
+        scanLocalFirmware()
+        localDeleteMessage = "已删除本机文件：\(name)（共 \(removed) 份）"
+        ble.log("🗑️ 已删除本机固件：\(name) · \(removed) 份")
     }
 
     private func load(_ url: URL) {
