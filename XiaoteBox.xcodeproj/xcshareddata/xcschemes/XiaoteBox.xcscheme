@@ -15,9 +15,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "AA00000000000000000000A2"
-               BuildableName = "XTBox.app"
-               BlueprintName = "XTBox"
-               ReferencedContainer = "container:XTBox.xcodeproj">
+               BuildableName = "XiaoteBox.app"
+               BlueprintName = "XiaoteBox"
+               ReferencedContainer = "container:XiaoteBox.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
          <BuildActionEntry
@@ -29,9 +29,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "D10000000000000000000001"
-               BuildableName = "XTBoxUITests.xctest"
-               BlueprintName = "XTBoxUITests"
-               ReferencedContainer = "container:XTBox.xcodeproj">
+               BuildableName = "XiaoteBoxUITests.xctest"
+               BlueprintName = "XiaoteBoxUITests"
+               ReferencedContainer = "container:XiaoteBox.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -46,9 +46,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "D10000000000000000000001"
-               BuildableName = "XTBoxUITests.xctest"
-               BlueprintName = "XTBoxUITests"
-               ReferencedContainer = "container:XTBox.xcodeproj">
+               BuildableName = "XiaoteBoxUITests.xctest"
+               BlueprintName = "XiaoteBoxUITests"
+               ReferencedContainer = "container:XiaoteBox.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -56,9 +56,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AA00000000000000000000A2"
-            BuildableName = "XTBox.app"
-            BlueprintName = "XTBox"
-            ReferencedContainer = "container:XTBox.xcodeproj">
+            BuildableName = "XiaoteBox.app"
+            BlueprintName = "XiaoteBox"
+            ReferencedContainer = "container:XiaoteBox.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
    </TestAction>
@@ -77,9 +77,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AA00000000000000000000A2"
-            BuildableName = "XTBox.app"
-            BlueprintName = "XTBox"
-            ReferencedContainer = "container:XTBox.xcodeproj">
+            BuildableName = "XiaoteBox.app"
+            BlueprintName = "XiaoteBox"
+            ReferencedContainer = "container:XiaoteBox.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -94,9 +94,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AA00000000000000000000A2"
-            BuildableName = "XTBox.app"
-            BlueprintName = "XTBox"
-            ReferencedContainer = "container:XTBox.xcodeproj">
+            BuildableName = "XiaoteBox.app"
+            BlueprintName = "XiaoteBox"
+            ReferencedContainer = "container:XiaoteBox.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

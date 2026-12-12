@@ -1,6 +1,6 @@
 //
-//  XTBoxEngine.swift
-//  小特盒子2.0
+//  XiaoteBoxEngine.swift
+//  Xiaote Box 2.0
 //
 //  业务层：能力判定 / 开关读写 / OTA 状态机 / 固件清单
 //
@@ -9,7 +9,7 @@ import Foundation
 import Combine
 
 @MainActor
-final class XTBoxEngine: ObservableObject {
+final class XiaoteBoxEngine: ObservableObject {
 
     // MARK: 能力
 
@@ -26,7 +26,40 @@ final class XTBoxEngine: ObservableObject {
         case covert
     }
 
-    // MARK: 固件
+    // MARK: 操作反馈
+
+    /// UI-facing outcome for reads and switch operations. The associated message is
+    /// intentionally kept close to the operation so a caller can render it without
+    /// parsing the diagnostic log.
+    enum OperationFeedback: Equatable {
+        case idle
+        case working(String)
+        case success(String)
+        case failure(String)
+
+        var message: String? {
+            switch self {
+            case .idle: return nil
+            case let .working(message), let .success(message), let .failure(message): return message
+            }
+        }
+
+        var isFailure: Bool {
+            if case .failure = self { return true }
+            return false
+        }
+    }
+
+    @Published private(set) var switchFeedback: [String: OperationFeedback] = [:]
+    @Published private(set) var stateFeedback: OperationFeedback = .idle
+    @Published private(set) var bulkSwitchFeedback: OperationFeedback = .idle
+
+    private enum SwitchApplyResult {
+        case success(String)
+        case failure(String)
+        case stale
+    }
+
 
     /// 默认预选固件：稳定版·表盘兼容（保留官方版本号 1.1.49、支持官方表盘、已实车验证）
     static let defaultFirmwareID = "mcu_1.1.49_dialcompat"
@@ -55,7 +88,7 @@ final class XTBoxEngine: ObservableObject {
 
     // MARK: 对外状态
 
-    var ble: XTBoxBLE? { didSet { bind() } }
+    var ble: XiaoteBoxBLE? { didSet { bind() } }
 
     @Published private(set) var support: Support = .unknown
     @Published private(set) var isR3b = false
@@ -109,7 +142,7 @@ final class XTBoxEngine: ObservableObject {
     private var expectedRebootGeneration: UUID?
     private struct RebootWait {
         let id: UUID
-        let transport: XTBoxBLE
+        let transport: XiaoteBoxBLE
         let deviceID: UUID?
         let userDisconnectGeneration: UUID
     }
@@ -117,7 +150,7 @@ final class XTBoxEngine: ObservableObject {
     private var rebootWaitTransportGeneration: UUID?
     private var flashUserDisconnectGeneration: UUID?
 
-    init(ble: XTBoxBLE? = nil) {
+    init(ble: XiaoteBoxBLE? = nil) {
         self.ble = ble
         bind()
     }
@@ -200,6 +233,9 @@ final class XTBoxEngine: ObservableObject {
         allOffBusy = false
         finishingRequestID = nil
         isFinishingFlash = false
+        switchFeedback = [:]
+        stateFeedback = .idle
+        bulkSwitchFeedback = .idle
         clearSwitchSnapshot()
     }
 
@@ -218,15 +254,41 @@ final class XTBoxEngine: ObservableObject {
         ble?.covertConfirmed = false
     }
 
-    private func readIsCurrent(_ id: UUID, on transport: XTBoxBLE) -> Bool {
+    private func readIsCurrent(_ id: UUID, on transport: XiaoteBoxBLE) -> Bool {
         readRequestID == id && ble === transport && transport.state == .ready
             && readTransportGeneration == transport.connectionGeneration && !Task.isCancelled
+    }
+
+    private func feedbackIsCurrent(session: UUID, generation: UUID, on transport: XiaoteBoxBLE) -> Bool {
+        connectionID == session && ble === transport && transport.connectionGeneration == generation
+            && transport.state == .ready && !Task.isCancelled
     }
 
     /// 只查询盒子的实际状态；连接、刷新与写入后回读均不发送设置探针。
     @discardableResult
     func readState() async -> Bool {
-        await refreshState(switchSession: nil)
+        let session = connectionID
+        guard let transport = ble else {
+            stateFeedback = .failure("未连接盒子，无法读取状态")
+            return false
+        }
+        let generation = transport.connectionGeneration
+        guard transport.state == .ready else {
+            stateFeedback = .failure("盒子尚未连接，无法读取状态")
+            return false
+        }
+        stateFeedback = .working("正在读取盒子状态…")
+        let complete = await refreshState(switchSession: nil)
+        guard feedbackIsCurrent(session: session, generation: generation, on: transport) else {
+            return complete
+        }
+        if complete {
+            stateFeedback = .success("盒子状态已刷新")
+        } else {
+            let detail = readStage == "读取完成" ? "读取未完成，请重试" : readStage
+            stateFeedback = .failure(detail)
+        }
+        return complete
     }
 
     /// Only the switch operation that owns this connection may run its pre/post-save read.
@@ -312,7 +374,7 @@ final class XTBoxEngine: ObservableObject {
         isVr4 = XTSwitch.isVr4(v)
     }
 
-    private func readSwitchPages(channel ch: Channel, id: UUID, on ble: XTBoxBLE) async -> Bool {
+    private func readSwitchPages(channel ch: Channel, id: UUID, on ble: XiaoteBoxBLE) async -> Bool {
         let covert = ch == .covert
         readStage = covert ? "正在查询开关状态（144/0）" : "正在查询开关状态（0x82/2）"
         var pages: [XTSwitch.Page?] = []
@@ -417,12 +479,10 @@ final class XTBoxEngine: ObservableObject {
         return isInverted(key) ? (flags & mask) == 0 : (flags & mask) != 0
     }
 
-    /// 纯位运算与设备识别分离；反向位和联动算法不构成允许写入的依据。
+    /// Pure bit operations remain independent of device recognition; AP/EAP enables also clear their opposite bit.
     static func switchTarget(_ flags: UInt8, _ key: String, on desiredOn: Bool) -> UInt8? {
-        guard let mask = flagMask(key),
-              var target = switchTarget(flags, mask: mask, on: desiredOn != isInverted(key)) else { return nil }
-        if key == "GOG", desiredOn { target |= XTO.flagHWY }
-        return target
+        guard let mask = flagMask(key) else { return nil }
+        return switchTarget(flags, mask: mask, on: desiredOn != isInverted(key))
     }
 
     private static func hasAPConflict(_ flags: UInt8) -> Bool {
@@ -430,17 +490,31 @@ final class XTBoxEngine: ObservableObject {
         return flags & pair == pair
     }
 
-    /// AP / EAP 后开启的生效；已有冲突须由用户选定其中一项，不替无关操作作选择。
+    /// Mutual exclusion is enforced by closing the opposite bit when either side is enabled.
+    private static func automaticallyClosedAPOrEAP(from oldFlags: UInt8, to target: UInt8) -> String? {
+        let ap = XTO.flag293
+        let eap = XTO.flagUSRegions
+        if oldFlags & eap != 0, target & eap == 0, target & ap != 0 {
+            return "EAP 界面层级注入"
+        }
+        if oldFlags & ap != 0, target & ap == 0, target & eap != 0 {
+            return "AP 自动变道"
+        }
+        return nil
+    }
+
+    /// Setting AP or EAP ON closes the other feature; bulk masks that request both remain invalid.
     static func switchTarget(_ flags: UInt8, mask: UInt8, on: Bool) -> UInt8? {
         guard mask != 0 else { return nil }
-        if on, hasAPConflict(mask) { return nil }
-        var target = flags
+        var target = on ? flags | mask : flags & ~mask
+        let ap = XTO.flag293
+        let eap = XTO.flagUSRegions
         if on {
-            target |= mask
-            if mask & XTO.flag293 != 0 { target &= ~XTO.flagUSRegions }
-            if mask & XTO.flagUSRegions != 0 { target &= ~XTO.flag293 }
-        } else {
-            target &= ~mask
+            let opensAP = mask & ap != 0
+            let opensEAP = mask & eap != 0
+            guard !(opensAP && opensEAP) else { return nil }
+            if opensAP { target &= ~eap }
+            if opensEAP { target &= ~ap }
         }
         return hasAPConflict(target) ? nil : target
     }
@@ -451,17 +525,17 @@ final class XTBoxEngine: ObservableObject {
     }
 
     private func reportAPConflict() {
-        ble?.log("AP 自动变道与 EAP 互斥：请先选择保留其中一项，再调整其它开关")
+        ble?.log("AP 自动变道与 EAP 互斥：本次请求无效（不可同时开启两项；现有冲突时先关闭一项）")
     }
 
     // MARK: 逐项识别（界面与用户操作入口共用）
 
-    /// 完整 XT40 状态同步后开放四个基础位；EAP/召唤共用用户确认的专属固件入口。
+    /// 完整 XT40 状态同步后开放五个基础位；EAP/召唤共用用户确认的专属固件入口。
     /// 镜像站用待刷文件 ID 包含 _eap 筛选，但普通/EAP/泊车版会共用设备版本串，
     /// 且 0x20 同时用于 EAP 与泊车。待刷文件、版本名或位值均不自动确认 V3 功能。
     var recognizedSwitchMask: UInt8 {
         guard ble?.state == .ready, status != nil, channel == .v5 || channel == .covert else { return 0 }
-        let basic = XTO.flag293 | XTO.flag3FD | XTO.flagDND | XTO.flagHWY
+        let basic = XTO.flag293 | XTO.flag3FD | XTO.flagDND | XTO.flag3FDB38 | XTO.flagHWY
         let v3 = XTO.flagUSRegions | XTO.flagR79
         return v3FirmwareConfirmed ? basic | v3 : basic
     }
@@ -508,12 +582,15 @@ final class XTBoxEngine: ObservableObject {
 
     /// 用户写入串行执行；成功与否只看随后的设备回读，不把本地意图当作设备状态。
     @discardableResult
-    private func applySwitches(_ target: UInt8) async -> Bool {
-        guard let ble, ble.state == .ready, status != nil, !swBusy else { return false }
+    private func applySwitches(_ target: UInt8) async -> SwitchApplyResult {
+        guard let ble, ble.state == .ready, status != nil, !swBusy else {
+            return .failure("状态未同步或已有开关操作进行中")
+        }
         guard !Self.hasAPConflict(target) else {
             reportAPConflict()
-            return false
+            return .failure("AP 与 EAP 不能同时开启；请一次仅开启一项")
         }
+        let previousFlags = flags
         let id = UUID()
         let session = connectionID
         writeRequestID = id
@@ -527,57 +604,101 @@ final class XTBoxEngine: ObservableObject {
         do {
             try await sendFlags(target)
             try await Task.sleep(nanoseconds: 400_000_000)
-            guard session == connectionID, writeRequestID == id, ble.state == .ready else { return false }
+            guard session == connectionID, writeRequestID == id, ble.state == .ready else { return .stale }
             guard await refreshState(switchSession: session) else {
                 if session == connectionID {
                     readStage = "写入已发送，但回读未完成；请刷新确认实际状态"
                     ble.log(readStage)
+                    return .failure(readStage)
                 }
-                return false
+                return .stale
             }
-            guard session == connectionID, writeRequestID == id else { return false }
+            guard session == connectionID, writeRequestID == id else { return .stale }
             if flags == target {
-                ble.log(String(format: "回读一致 ✓ flags=0x%02X", flags))
-                return true
+                let closureNote = Self.automaticallyClosedAPOrEAP(from: previousFlags, to: target)
+                    .map { "已自动关闭 \($0)；" } ?? ""
+                let message = "\(closureNote)" + String(format: "回读一致，开关状态已确认（flags=0x%02X）", flags)
+                ble.log(message)
+                return .success(message)
             }
-            ble.log(String(format: "回读 0x%02X ≠ 期望 0x%02X（该固件可能不支持这一位）", flags, target))
+            let message = String(format: "回读不一致：设备为 0x%02X，期望 0x%02X", flags, target)
+            ble.log(message)
+            return .failure(message)
         } catch {
-            guard session == connectionID else { return false }
+            guard session == connectionID else { return .stale }
             intentFlags = flags
             readStage = "写开关失败：\(error.localizedDescription)"
             ble.log(readStage)
+            return .failure(readStage)
         }
-        return false
+    }
+
+    private func setFeedback(_ feedback: OperationFeedback, for key: String, session: UUID) {
+        guard session == connectionID, !Task.isCancelled else { return }
+        switchFeedback[key] = feedback
+    }
+
+    private func setBulkFeedback(_ feedback: OperationFeedback, session: UUID) {
+        guard session == connectionID, !Task.isCancelled else { return }
+        bulkSwitchFeedback = feedback
     }
 
     func toggle(_ id: String) async {
-        guard canEditRecognizedSwitches, recognizedSwitchValue(id) != nil else { return }
-        let desiredOn = !Self.isSwitchOn(flags, id)
         let session = connectionID
+        guard canEditRecognizedSwitches, recognizedSwitchValue(id) != nil else {
+            if Self.flagMask(id) != nil {
+                setFeedback(.failure("状态未同步，暂时无法操作"), for: id, session: session)
+            }
+            return
+        }
+        setFeedback(.working("正在读取并写入开关…"), for: id, session: session)
+        let desiredOn = !Self.isSwitchOn(flags, id)
         pendingSwitch = id
         defer {
             if session == connectionID { pendingSwitch = nil }
         }
         // 写入前再查询一次，基于盒子最新 flags 保留其它网站设置的无关位。
-        guard await refreshState(switchSession: session), session == connectionID else { return }
-        guard recognizedSwitchValue(id) != nil else { return }
-        guard let target = Self.switchTarget(flags, id, on: desiredOn) else {
-            reportAPConflict()
+        guard await refreshState(switchSession: session), session == connectionID else {
+            setFeedback(.failure("读取状态失败，未写入开关"), for: id, session: session)
             return
         }
-        await applySwitches(target)
+        guard recognizedSwitchValue(id) != nil else {
+            setFeedback(.failure("该开关状态未知，未写入"), for: id, session: session)
+            return
+        }
+        guard let target = Self.switchTarget(flags, id, on: desiredOn) else {
+            reportAPConflict()
+            setFeedback(.failure("AP 与 EAP 不能同时开启；请一次仅开启一项"), for: id, session: session)
+            return
+        }
+        switch await applySwitches(target) {
+        case let .success(message): setFeedback(.success(message), for: id, session: session)
+        case let .failure(message): setFeedback(.failure(message), for: id, session: session)
+        case .stale: break
+        }
     }
 
     func allOff() async {
-        guard canEditRecognizedSwitches else { return }
         let session = connectionID
+        guard canEditRecognizedSwitches else {
+            setBulkFeedback(.failure("状态未同步，暂时无法执行批量关闭"), session: session)
+            return
+        }
         allOffBusy = true
+        setBulkFeedback(.working("正在读取并关闭其它功能…"), session: session)
         defer {
             if session == connectionID { allOffBusy = false }
         }
-        guard await refreshState(switchSession: session), session == connectionID else { return }
-        if await applySwitches(Self.allOffTarget(flags)) {
+        guard await refreshState(switchSession: session), session == connectionID else {
+            setBulkFeedback(.failure("读取状态失败，未执行批量关闭"), session: session)
+            return
+        }
+        switch await applySwitches(Self.allOffTarget(flags)) {
+        case let .success(message):
             ble?.log("全部关闭完成（仅保留绿灯续行和高速自动暂停状态）")
+            setBulkFeedback(.success(message), session: session)
+        case let .failure(message): setBulkFeedback(.failure(message), session: session)
+        case .stale: break
         }
     }
 
@@ -628,7 +749,7 @@ final class XTBoxEngine: ObservableObject {
     }
 
     private func flashIsCurrent(_ id: UUID, session: UUID, generation: UUID,
-                                userGeneration: UUID, on transport: XTBoxBLE) -> Bool {
+                                userGeneration: UUID, on transport: XiaoteBoxBLE) -> Bool {
         flashRequestID == id && connectionID == session && ble === transport
             && transport.connectionGeneration == generation
             && transport.userDisconnectGeneration == userGeneration
@@ -637,7 +758,7 @@ final class XTBoxEngine: ObservableObject {
 
     /// Release OTA ownership before the one optional pure read; its independent token
     /// keeps new flash/switch/ordinary reads interlocked until cleanup actually exits.
-    private func finishFlashFailure(_ message: String, id: UUID, on transport: XTBoxBLE,
+    private func finishFlashFailure(_ message: String, id: UUID, on transport: XiaoteBoxBLE,
                                     logMessage: String? = nil) async {
         guard flashRequestID == id, ble === transport else { return }
         flashRequestID = nil
@@ -716,7 +837,7 @@ final class XTBoxEngine: ObservableObject {
     }
 
     private func finishFlashSuccess(id: UUID, deviceID: UUID?, userGeneration: UUID,
-                                    on transport: XTBoxBLE) {
+                                    on transport: XiaoteBoxBLE) {
         guard flashRequestID == id, ble === transport,
               transport.userDisconnectGeneration == userGeneration else { return }
         flashRequestID = nil
