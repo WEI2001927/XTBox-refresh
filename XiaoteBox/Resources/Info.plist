@@ -30,20 +30,6 @@
 	<string>需要蓝牙连接 小特盒子，用于读取开关状态与刷写固件。</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>需要蓝牙连接 小特盒子，用于读取开关状态与刷写固件。</string>
-	<key>CFBundleDocumentTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeName</key>
-			<string>小特盒子固件</string>
-			<key>LSHandlerRank</key>
-			<string>Owner</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>cn.yige5d.xt.firmware</string>
-				<string>public.data</string>
-			</array>
-		</dict>
-	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchScreen</key>

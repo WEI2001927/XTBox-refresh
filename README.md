@@ -20,6 +20,8 @@ App 显示名称：**Xiaote Box 2.0**。使用 `XiaoteBox.xcodeproj` 与 `Xiaote
 
 连接主动作准确命名为“搜索并自动连接”；“关闭其他功能”明确保留绿灯续行和高速自动暂停的当前状态。全部固件、协议格式与设置位语义保持现有定义。实施和验收范围见 [build26 设计改进](docs/Apple设计改进-build26.md)。当前待选择本次构建模式，未宣称模拟器／实机验收通过。
 
+**导入外部固件：** 打开 App 的「固件 → 导入固件文件」，在系统文件选择器中选取。当前源码已移除从其他 App 的系统分享菜单直接打开固件的入口。此前保存在 App 内的固件仍可在「当前固件 → 本机文件」选择或删除；「文件」App／Finder 访问本机目录和诊断日志导出保持不变。
+
 ## 已交付基线 · 2.0 (25)：固件页日志展开动效重做
 
 「运行日志」留在「固件」页底部，最新一条关键事件的预览在折叠与展开时都保留；展开时面板底边锚在常显刷写警示上方，高度从 0 以弹簧生长到可用区间满高，从下往上揭开，不再整块平移，也不再推挤固件卡片与警示行。入口高度在开合时锁定不变（默认字号不低于 96 pt）。面板顶部与入口共用拖拽手势可跟手开合，遮罩在高度动画结束后才替换底层控件，滚离尾部时出现「最新」胶囊。刷写中面板顶部保留同源进度行；被覆盖的参数与开始刷写控件保持同尺寸并从无障碍树移除。R13 已按「快速生成 IPA」出包（run `48258564085`），动效观感待完整 UI 验收或实机确认。详细记录见 [固件页日志显示修复](docs/固件页日志显示修复-build25.md)。
@@ -188,7 +190,7 @@ XiaoteBox/
 │  ├─ Core/XiaoteBoxBLE.swift     CoreBluetooth：扫描·GATT·串行写队列·请求应答·危险帧守卫
 │  ├─ Core/XiaoteBoxEngine.swift  能力判定 / 开关读写 / OTA 状态机 / 固件清单
 │  ├─ UI/ContentView.swift    主题·Card·SwitchPill·StatusPill·四个板块·底部 Dock
-│  ├─ UI/DocumentPicker.swift 选 .bin（自定义 UTI cn.yige5d.xt.firmware）
+│  ├─ UI/DocumentPicker.swift 从 App 内打开系统文件选择器
 │  ├─ UI/ShareSheet.swift     导出诊断日志
 │  └─ Resources/              Info.plist（照原版重建）· Assets.xcassets · 原版图标
 ├─ tools/parity_check.py     与原始 IPA 的常量一致性自检

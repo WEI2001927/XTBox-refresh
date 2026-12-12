@@ -337,7 +337,6 @@ struct ContentView: View {
         .onChange(of: ble.state) { state in
             if state != .ready { showV3FirmwareConfirmation = false }
         }
-        .onOpenURL { url in load(url) }
         .sheet(item: $sheet, onDismiss: sheetDidDismiss) { route in
             sheetContent(route)
         }
