@@ -102,6 +102,10 @@ jobs:
             XiaoteBox/Core/XiaoteBoxCore.swift \
             XiaoteBox/Core/XTFirmwareCatalog.swift \
             XiaoteBox/Core/XiaoteBoxEngine.swift \
+            XiaoteBox/Core/XiaoteBoxEngine+Read.swift \
+            XiaoteBox/Core/XiaoteBoxEngine+Switch.swift \
+            XiaoteBox/Core/XiaoteBoxEngine+OTA.swift \
+            XiaoteBox/Core/XiaoteBoxEngine+Firmware.swift \
             tools/switch_sync_regression.swift \
             -o check/regressions/switch-sync
           check/regressions/switch-sync | tee check/regressions/switch-sync.log

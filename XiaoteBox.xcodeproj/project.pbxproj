@@ -18,6 +18,17 @@
 		CC00000000000000000000B9 /* XTFirmwareCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FA /* XTFirmwareCatalog.swift */; };
 		CC00000000000000000000BA /* Firmware in Resources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FB /* Firmware */; };
 		CC00000000000000000000BB /* XTDeviceLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FC /* XTDeviceLog.swift */; };
+		CC00000000000000000000BC /* XiaoteBoxEngine+Read.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FD /* XiaoteBoxEngine+Read.swift */; };
+		CC00000000000000000000BD /* XiaoteBoxEngine+Switch.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FE /* XiaoteBoxEngine+Switch.swift */; };
+		CC00000000000000000000BE /* XiaoteBoxEngine+OTA.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FF /* XiaoteBoxEngine+OTA.swift */; };
+		CC00000000000000000000BF /* XiaoteBoxEngine+Firmware.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000100 /* XiaoteBoxEngine+Firmware.swift */; };
+		CC00000000000000000000C0 /* ContentView+Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000101 /* ContentView+Components.swift */; };
+		CC00000000000000000000C1 /* ContentView+Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000102 /* ContentView+Connection.swift */; };
+		CC00000000000000000000C2 /* ContentView+Diagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000103 /* ContentView+Diagnostics.swift */; };
+		CC00000000000000000000C3 /* ContentView+FirmwarePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000104 /* ContentView+FirmwarePage.swift */; };
+		CC00000000000000000000C4 /* ContentView+RuntimeLogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000105 /* ContentView+RuntimeLogs.swift */; };
+		CC00000000000000000000C5 /* ContentView+Sheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000106 /* ContentView+Sheets.swift */; };
+		CC00000000000000000000C6 /* ContentView+Switches.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000107 /* ContentView+Switches.swift */; };
 		D10000000000000000000004 /* firmware_popup_ui_tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000002 /* firmware_popup_ui_tests.swift */; };
 /* End PBXBuildFile section */
 
@@ -45,6 +56,17 @@
 		BB00000000000000000000FA /* XTFirmwareCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTFirmwareCatalog.swift; sourceTree = "<group>"; };
 		BB00000000000000000000FB /* Firmware */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Firmware; sourceTree = "<group>"; };
 		BB00000000000000000000FC /* XTDeviceLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTDeviceLog.swift; sourceTree = "<group>"; };
+		BB00000000000000000000FD /* XiaoteBoxEngine+Read.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XiaoteBoxEngine+Read.swift"; sourceTree = "<group>"; };
+		BB00000000000000000000FE /* XiaoteBoxEngine+Switch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XiaoteBoxEngine+Switch.swift"; sourceTree = "<group>"; };
+		BB00000000000000000000FF /* XiaoteBoxEngine+OTA.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XiaoteBoxEngine+OTA.swift"; sourceTree = "<group>"; };
+		BB0000000000000000000100 /* XiaoteBoxEngine+Firmware.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XiaoteBoxEngine+Firmware.swift"; sourceTree = "<group>"; };
+		BB0000000000000000000101 /* ContentView+Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+Components.swift"; sourceTree = "<group>"; };
+		BB0000000000000000000102 /* ContentView+Connection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+Connection.swift"; sourceTree = "<group>"; };
+		BB0000000000000000000103 /* ContentView+Diagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+Diagnostics.swift"; sourceTree = "<group>"; };
+		BB0000000000000000000104 /* ContentView+FirmwarePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+FirmwarePage.swift"; sourceTree = "<group>"; };
+		BB0000000000000000000105 /* ContentView+RuntimeLogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+RuntimeLogs.swift"; sourceTree = "<group>"; };
+		BB0000000000000000000106 /* ContentView+Sheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+Sheets.swift"; sourceTree = "<group>"; };
+		BB0000000000000000000107 /* ContentView+Switches.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+Switches.swift"; sourceTree = "<group>"; };
 		D10000000000000000000002 /* firmware_popup_ui_tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = firmware_popup_ui_tests.swift; sourceTree = "<group>"; };
 		D10000000000000000000003 /* XiaoteBoxUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = XiaoteBoxUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -111,6 +133,10 @@
 				BB00000000000000000000F5 /* XiaoteBoxEngine.swift */,
 				BB00000000000000000000FA /* XTFirmwareCatalog.swift */,
 				BB00000000000000000000FC /* XTDeviceLog.swift */,
+				BB00000000000000000000FD /* XiaoteBoxEngine+Read.swift */,
+				BB00000000000000000000FE /* XiaoteBoxEngine+Switch.swift */,
+				BB00000000000000000000FF /* XiaoteBoxEngine+OTA.swift */,
+				BB0000000000000000000100 /* XiaoteBoxEngine+Firmware.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -121,6 +147,13 @@
 				BB00000000000000000000F2 /* ContentView.swift */,
 				BB00000000000000000000F6 /* DocumentPicker.swift */,
 				BB00000000000000000000F7 /* ShareSheet.swift */,
+				BB0000000000000000000101 /* ContentView+Components.swift */,
+				BB0000000000000000000102 /* ContentView+Connection.swift */,
+				BB0000000000000000000103 /* ContentView+Diagnostics.swift */,
+				BB0000000000000000000104 /* ContentView+FirmwarePage.swift */,
+				BB0000000000000000000105 /* ContentView+RuntimeLogs.swift */,
+				BB0000000000000000000106 /* ContentView+Sheets.swift */,
+				BB0000000000000000000107 /* ContentView+Switches.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -245,8 +278,19 @@
 				CC00000000000000000000B5 /* XiaoteBoxEngine.swift in Sources */,
 				CC00000000000000000000B9 /* XTFirmwareCatalog.swift in Sources */,
 				CC00000000000000000000BB /* XTDeviceLog.swift in Sources */,
+				CC00000000000000000000BC /* XiaoteBoxEngine+Read.swift in Sources */,
+				CC00000000000000000000BD /* XiaoteBoxEngine+Switch.swift in Sources */,
+				CC00000000000000000000BE /* XiaoteBoxEngine+OTA.swift in Sources */,
+				CC00000000000000000000BF /* XiaoteBoxEngine+Firmware.swift in Sources */,
 				CC00000000000000000000B6 /* DocumentPicker.swift in Sources */,
 				CC00000000000000000000B7 /* ShareSheet.swift in Sources */,
+				CC00000000000000000000C0 /* ContentView+Components.swift in Sources */,
+				CC00000000000000000000C1 /* ContentView+Connection.swift in Sources */,
+				CC00000000000000000000C2 /* ContentView+Diagnostics.swift in Sources */,
+				CC00000000000000000000C3 /* ContentView+FirmwarePage.swift in Sources */,
+				CC00000000000000000000C4 /* ContentView+RuntimeLogs.swift in Sources */,
+				CC00000000000000000000C5 /* ContentView+Sheets.swift in Sources */,
+				CC00000000000000000000C6 /* ContentView+Switches.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
