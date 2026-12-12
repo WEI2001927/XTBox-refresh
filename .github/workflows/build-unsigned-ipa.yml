@@ -55,7 +55,9 @@ jobs:
           } >> "$GITHUB_ENV"
           # 一致性守卫：Info.plist 是唯一真源，pbxproj / project.yml 必须同步（逻辑在脚本里，单一实现）
           scripts/bump-version.sh --check
-          echo "版本一致：$SHORT ($BUILD) / 包名：$NAME（Info.plist 单一来源）"
+          # 变量名后紧跟全角括号时必须用 ${VAR} 定界：bash 在 UTF-8 locale 下会把 「（」 的首字节
+          # 0xEF 并入变量名，set -u 下直接报 NAME\xef: unbound variable（arm64 runner 实测踩到）。
+          echo "版本一致：${SHORT} (${BUILD}) / 包名：${NAME}（Info.plist 单一来源）"
 
       - name: Record build mode metadata
         env:
