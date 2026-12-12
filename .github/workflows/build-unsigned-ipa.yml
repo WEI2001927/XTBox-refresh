@@ -1,4 +1,4 @@
-# 月度哨兵：schedule 每月 1 号 03:00 UTC 空跑一次（等价 quick），用于提前发现 macos-15-intel runner 被 GitHub 退役等环境失效，失败会邮件通知。
+# 月度哨兵：schedule 每月 1 号 03:00 UTC 空跑一次（等价 quick）；构建宿主已从 Intel 迁到 arm64 runner（macos-15），哨兵继续用于发现 runner 环境失效，失败会邮件通知。
 name: Build unsigned IPA
 run-name: Build unsigned IPA (${{ inputs.build_mode || 'scheduled' }})
 
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 60
     permissions:
       contents: write
