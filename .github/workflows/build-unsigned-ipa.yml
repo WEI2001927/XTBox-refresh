@@ -1,5 +1,6 @@
+# 月度哨兵：schedule 每月 1 号 03:00 UTC 空跑一次（等价 quick），用于提前发现 macos-15-intel runner 被 GitHub 退役等环境失效，失败会邮件通知。
 name: Build unsigned IPA
-run-name: Build unsigned IPA (${{ inputs.build_mode }})
+run-name: Build unsigned IPA (${{ inputs.build_mode || 'scheduled' }})
 
 on:
   workflow_dispatch:
@@ -12,22 +13,54 @@ on:
         options:
           - quick
           - full
+  schedule:
+    # 每月 1 号 03:00 UTC 空跑一次；无 inputs，走 quick 分支，仅产出 IPA 与证据，不发布 Release
+    - cron: '0 3 1 * *'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # 事件名并入 group：dispatch 与 schedule 分属不同组，月度哨兵与手动出包不再互相取消（哨兵跑在 refs/heads/main 上，若不区分事件名会被当成同一组的重复运行）。
+  # 同为 workflow_dispatch 的手动构建仍在同一组，cancel-in-progress: true 照旧取消旧运行，避免排队堆积——手动出包行为完全不变。
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     runs-on: macos-15-intel
     timeout-minutes: 60
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
 
+      - name: Resolve version from Info.plist
+        id: version
+        run: |
+          set -euo pipefail
+          PLIST=XiaoteBox/Resources/Info.plist
+          SHORT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")
+          BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")
+          APP=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$PLIST")
+          NAME="XiaoteBox-${SHORT}-unsigned.ipa"
+          {
+            echo "short=$SHORT"
+            echo "build=$BUILD"
+            echo "app=$APP"
+            echo "ipa=$NAME"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "IPA_NAME=$NAME"
+            echo "APP_VERSION=$SHORT"
+            echo "APP_BUILD=$BUILD"
+          } >> "$GITHUB_ENV"
+          # 一致性守卫：Info.plist 是唯一真源，pbxproj / project.yml 必须同步（逻辑在脚本里，单一实现）
+          scripts/bump-version.sh --check
+          echo "版本一致：$SHORT ($BUILD) / 包名：$NAME（Info.plist 单一来源）"
+
       - name: Record build mode metadata
         env:
-          BUILD_MODE: ${{ inputs.build_mode }}
+          # schedule 触发时 inputs.build_mode 为空串，回退为 quick（哨兵语义），保证脚本拿到非空值
+          BUILD_MODE: ${{ inputs.build_mode || 'quick' }}
         run: |
           set -euo pipefail
           mkdir -p check/regressions
@@ -319,15 +352,15 @@ jobs:
           cd build/Build/Products/Release-iphoneos
           mkdir -p Payload
           cp -R XiaoteBox.app Payload/
-          zip -qr "$GITHUB_WORKSPACE/XiaoteBox-2.0-unsigned.ipa" Payload
-          ls -la "$GITHUB_WORKSPACE/XiaoteBox-2.0-unsigned.ipa"
-          unzip -l "$GITHUB_WORKSPACE/XiaoteBox-2.0-unsigned.ipa" | head -20
+          zip -qr "$GITHUB_WORKSPACE/$IPA_NAME" Payload
+          ls -la "$GITHUB_WORKSPACE/$IPA_NAME"
+          unzip -l "$GITHUB_WORKSPACE/$IPA_NAME" | head -20
 
       - name: Verify binary
         if: ${{ !cancelled() && steps.package_ipa.outcome == 'success' }}
         id: verify_binary
         run: |
-          unzip -o -q XiaoteBox-2.0-unsigned.ipa -d check
+          unzip -o -q "$IPA_NAME" -d check
           file check/Payload/XiaoteBox.app/XiaoteBox
           lipo check/Payload/XiaoteBox.app/XiaoteBox -verify_arch arm64
 
@@ -355,13 +388,13 @@ jobs:
         id: verify_size
         run: |
           du -sh check/Payload/XiaoteBox.app
-          du -sh XiaoteBox-2.0-unsigned.ipa
+          du -sh "$IPA_NAME"
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.verify_binary.outcome == 'success' && steps.verify_firmware.outcome == 'success' }}
         with:
-          name: xiaote-box-2.0-unsigned-ipa
-          path: XiaoteBox-2.0-unsigned.ipa
+          name: xiaote-box-${{ steps.version.outputs.short }}-unsigned-ipa
+          path: ${{ steps.version.outputs.ipa }}
           retention-days: 30
 
       - name: Save compiled module cache
@@ -381,4 +414,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: XiaoteBox-2.0-unsigned.ipa
+          files: ${{ steps.version.outputs.ipa }}

@@ -75,6 +75,7 @@ bash scripts/make-ipa.sh '/path/to/交付批次目录'
 │  └─ Resources/               Info.plist · Assets.xcassets · 12 个内置固件
 ├─ tools/                      回归用例、固件校验、IPA 补丁与 UI 测试
 ├─ scripts/make-ipa.sh         本地未签名打包
+├─ scripts/bump-version.sh     版本号三处一致性检查 / 批量改版本
 ├─ docs/                       安装使用、文档索引、逐版设计与修复记录
 └─ .github/workflows/          quick / full 出包流程
 ```
@@ -83,6 +84,8 @@ bash scripts/make-ipa.sh '/path/to/交付批次目录'
 
 ```bash
 python3 tools/check_bundled_firmware.py     # 12 个内置固件的长度 / CRC32 / md5t
+scripts/bump-version.sh                    # 版本号三处是否一致（Info.plist / pbxproj / project.yml）
+scripts/bump-version.sh --check             # 只判定，漂移则退出码 1（CI 用的是这条）
 ```
 
 CI 在构建 App 之前会编译并运行 `tools/switch_sync_regression.swift`（实际 Core / Catalog / Engine + mock BLE）和 `tools/ble_reply_regression.swift`（实际 BLE 队列）。当前共 8 组核心回归、4 项模拟器 UI 用例。软件回归不能代替实车验证。
@@ -100,9 +103,11 @@ CI 在构建 App 之前会编译并运行 `tools/switch_sync_regression.swift`�
 - 仅在**自己拥有的盒子**上使用；刷写有变砖风险，固件文件与刷写过程由使用者自行负责。
 - 本工程为独立开发，与设备厂商无隶属关系，不含厂商授权代码；仅用于个人设备维护。
 - 所有「已通过」只对应文中写明的构建与模拟器设备，不构成真机或实车结论。
+- 授权分两类：**App 源码**（`XiaoteBox/` 下的 Swift 与资源声明、`XiaoteBox.xcodeproj/`、`project.yml`、`scripts/`、`tools/`）按 MIT 授权，可自由使用、修改、分发与商业使用；`XiaoteBox/Resources/Firmware/` 下的 12 个 `.bin` 固件及由其派生的任何固件产物**不随 MIT 授权**，仅限自有设备使用，不得再分发、不得商业使用，刷写风险自负。完整条款见 [LICENSE](LICENSE)。
 
 ## 文档
 
 - [文档索引](docs/README.md) —— 全部文档一览
 - [安装与使用](docs/安装与使用.md) · [GitHub Actions](docs/GitHub-Actions-从零开始.md)
 - [版本记录](docs/版本记录.md) —— 逐版改动、失败定位与耗时对照
+- [LICENSE](LICENSE) —— 授权范围：App 源码 MIT、内置固件不随 MIT

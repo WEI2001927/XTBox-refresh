@@ -14,7 +14,9 @@ else
 fi
 mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
-name=XiaoteBox-2.0-unsigned.ipa
+plist="$project_dir/XiaoteBox/Resources/Info.plist"
+short=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
+name="XiaoteBox-${short}-unsigned.ipa"
 if [[ -e "$output_dir/$name" ]]; then
   printf 'IPA already exists: %s\n' "$output_dir/$name" >&2; exit 2
 fi
