@@ -1207,7 +1207,7 @@ struct ContentView: View {
         Text(title).font(.headline).foregroundStyle(Theme.text)
             .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
     }
-    /// 固件预检结果：镜像站「3 · 选择固件」那六行，全部离线算，不连盒子也能出结果
+    /// 固件预检结果：选择固件页那六行，全部离线算，不连盒子也能出结果
     private struct FwPreflight {
         var sizeText = "—"
         var lenText = "—"

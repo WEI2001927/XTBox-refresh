@@ -111,7 +111,7 @@ final class XiaoteBoxEngine: ObservableObject {
     @Published private(set) var isReading = false
     @Published private(set) var readStage = "读取开关状态"
 
-    /// 刷写参数，对齐镜像站「4 · 刷写」的每包重试 / 包间延时
+    /// 刷写参数：每包重试次数与包间延时
     @Published var flashRetries: Int = 8
     @Published var flashGapMs: Int = 0
 
@@ -456,7 +456,7 @@ final class XiaoteBoxEngine: ObservableObject {
         }
     }
 
-    // MARK: 开关位映射（对齐镜像站 lib/xtbox-protocol.js 的 FLAG 表）
+    // MARK: 开关位映射（协议 FLAG 表）
 
     static func flagMask(_ key: String) -> UInt8? {
         switch key {
@@ -531,7 +531,7 @@ final class XiaoteBoxEngine: ObservableObject {
     // MARK: 逐项识别（界面与用户操作入口共用）
 
     /// 完整 XT40 状态同步后开放五个基础位；EAP/召唤共用用户确认的专属固件入口。
-    /// 镜像站用待刷文件 ID 包含 _eap 筛选，但普通/EAP/泊车版会共用设备版本串，
+    /// 按待刷文件 ID 是否含 _eap 筛选并不可靠：普通/EAP/泊车版会共用设备版本串，
     /// 且 0x20 同时用于 EAP 与泊车。待刷文件、版本名或位值均不自动确认 V3 功能。
     var recognizedSwitchMask: UInt8 {
         guard ble?.state == .ready, status != nil, channel == .v5 || channel == .covert else { return 0 }

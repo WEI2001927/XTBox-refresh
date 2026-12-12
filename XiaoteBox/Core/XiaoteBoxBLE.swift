@@ -553,7 +553,7 @@ extension XiaoteBoxBLE: CBCentralManagerDelegate {
         let shown = name.isEmpty ? "（无名）\(peripheral.identifier.uuidString.prefix(8))" : name
         if !seenNames.contains(shown), seenNames.count < 40 { seenNames.append(shown) }
 
-        // 只认名字以 XiaoteBox 开头的设备；其余一律不连（以前按"名字非空"连，会抢连耳机/手表）
+        // 连接口径：名字以 XiaoteBox 开头才认；其余一律不连（以前按"名字非空"连，会抢连耳机/手表）
         let lower = name.lowercased()
         let advSvc = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
         let svcHit = advSvc.contains { knownServices.contains($0) }
