@@ -1,6 +1,6 @@
 # Xiaote Box 2.0 · GitHub Actions 构建
 
-GitHub 仓库：[XTBox-refresh](https://github.com/WEI2001927/XTBox-refresh)。正常应用的工程入口是 `XiaoteBox.xcodeproj`，Scheme 为 `XiaoteBox`。在已同步命名的构建分支上，仓库根目录应直接包含 `XiaoteBox.xcodeproj/`、`XiaoteBox/` 和 `.github/`。
+GitHub 仓库：[XTBox-refresh](https://github.com/yige5d/XTBox-refresh)。正常应用的工程入口是 `XiaoteBox.xcodeproj`，Scheme 为 `XiaoteBox`。在已同步命名的构建分支上，仓库根目录应直接包含 `XiaoteBox.xcodeproj/`、`XiaoteBox/` 和 `.github/`。
 
 ## 选择构建模式
 

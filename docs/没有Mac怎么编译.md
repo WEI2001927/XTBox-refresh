@@ -6,7 +6,7 @@
 
 ## 路线 1：GitHub Actions 云端 Mac 编译（推荐）
 
-见 [GitHub Actions 构建指南](<GitHub-Actions-从零开始.md>)。在 [XTBox-refresh](https://github.com/WEI2001927/XTBox-refresh) 选择已同步源码的分支，从 `Build unsigned IPA` 手动选择 `quick` 或 `full`。
+见 [GitHub Actions 构建指南](<GitHub-Actions-从零开始.md>)。在 [XTBox-refresh](https://github.com/yige5d/XTBox-refresh) 选择已同步源码的分支，从 `Build unsigned IPA` 手动选择 `quick` 或 `full`。
 
 成功的运行产出 `xiaote-box-2.0-unsigned-ipa`，解压为 `XiaoteBox-2.0-unsigned.ipa`。工程入口和 Scheme 分别为 `XiaoteBox.xcodeproj`、`XiaoteBox`。旧历史包与其报告继续沿用原文件名。
 
