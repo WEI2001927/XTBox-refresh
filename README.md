@@ -76,8 +76,10 @@ bash scripts/make-ipa.sh '/path/to/交付批次目录'
 ├─ tools/                      回归用例、固件校验、IPA 补丁与 UI 测试
 ├─ scripts/make-ipa.sh         本地未签名打包
 ├─ scripts/bump-version.sh     版本号三处一致性检查 / 批量改版本
+├─ scripts/publish-release.py  发 GitHub Release（tag + 未签名 IPA + 正文），默认 dry-run
+├─ .gitattributes              固件 .bin 等按二进制处理，杜绝 eol 归一改坏字节
 ├─ docs/                       安装使用、文档索引、逐版设计与修复记录
-└─ .github/workflows/          quick / full 出包流程
+└─ .github/workflows/          quick / full 出包流程 + 月度哨兵 schedule
 ```
 
 ## 自检
@@ -86,9 +88,12 @@ bash scripts/make-ipa.sh '/path/to/交付批次目录'
 python3 tools/check_bundled_firmware.py     # 12 个内置固件的长度 / CRC32 / md5t
 scripts/bump-version.sh                    # 版本号三处是否一致（Info.plist / pbxproj / project.yml）
 scripts/bump-version.sh --check             # 只判定，漂移则退出码 1（CI 用的是这条）
+python3 scripts/publish-release.py --dry-run  # 发版预演，只打计划不发请求；真跑加 --apply
 ```
 
 CI 在构建 App 之前会编译并运行 `tools/switch_sync_regression.swift`（实际 Core / Catalog / Engine + mock BLE）和 `tools/ble_reply_regression.swift`（实际 BLE 队列）。当前共 8 组核心回归、4 项模拟器 UI 用例。软件回归不能代替实车验证。
+
+出包流程挂了两条触发线：`workflow_dispatch`（手动，`build_mode` 选 quick / full）和 `schedule`（每月 1 号 03:00 UTC 空跑一次 quick 哨兵）。哨兵只验证工具链和流程还在跑，不发布产物；concurrency 组里带上了 `event_name`，所以哨兵运行不会把正在跑的手动出包取消掉。
 
 ## 验收状态
 
