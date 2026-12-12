@@ -49,14 +49,39 @@ TAG_MESSAGE = "Xiaote Box 2.0 (26) — 已验证未签名 IPA"
 TARGET_SHA = "a5e3d324c2ee22d5a1d7fa5a9e8600e580a02a5c"
 
 ASSET_NAME = "XiaoteBox-2.0-unsigned.ipa"
-# 默认路径按本仓库的目录约定拼，允许用 --ipa 覆盖。
-DEFAULT_IPA = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "..", "..", "..",
-    "02-交付", "XiaoteBox-delivery",
-    "main-full-48939045097-a1",
-    "XiaoteBox-2.0-unsigned.ipa",
-)
+
+# 交付目录在仓库里的相对位置（自 01-工程/XiaoteBox 往上找到仓库根之后的路径）。
+# IPA 不进 Git（1.1 MB 二进制 + 交付产物），所以 clone 出来永远没有它，
+# 那种情况下必须用 --ipa 指到本地交付目录，脚本不做静默降级。
+_IPA_REL = ("02-交付", "XiaoteBox-delivery",
+            "main-full-48939045097-a1", "XiaoteBox-2.0-unsigned.ipa")
+
+
+def _locate_ipa() -> tuple[str, list[str]]:
+    """从脚本目录逐级向上找交付 IPA。
+
+    本仓库有两种合法布局，硬编码固定层数只会在其中一种下失效：
+      * 深布局（本地工作区）：<仓库根>/01-工程/XiaoteBox/scripts/ → 向上 4 层到仓库根
+      * 浅布局（GitHub clone）：<仓库根>/scripts/              → 向上 2 层到仓库根
+    向上搜索对两种都成立，找不到就返回兜底路径 + 已搜过的目录，交给调用方报错。
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    searched: list[str] = []
+    cur = here
+    for _ in range(8):
+        cand = os.path.join(cur, *_IPA_REL)
+        searched.append(os.path.dirname(cand))
+        if os.path.isfile(cand):
+            return cand, searched
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return os.path.join(here, *_IPA_REL), searched
+
+
+# 默认路径自动定位，允许用 --ipa 覆盖。
+DEFAULT_IPA, _IPA_SEARCHED = _locate_ipa()
 
 # 交付包里的事实数据：任何一项与本地文件不符就中止，避免挂错包。
 EXPECTED_SIZE = 1_160_007
@@ -392,7 +417,15 @@ def step_asset(gh: GitHub | None, dry_run: bool, release: dict,
 
 def check_local_ipa(path: str, skip: bool) -> tuple[int, str]:
     if not os.path.isfile(path):
-        raise PublishError(f"找不到 IPA：{path}")
+        hint = f"找不到 IPA：{path}"
+        if not skip and os.path.abspath(path) == os.path.abspath(DEFAULT_IPA):
+            hint += (
+                "\n       已按仓库布局自动搜索过这些目录，都没有交付 IPA："
+                + "".join(f"\n         - {d}" for d in _IPA_SEARCHED[:4])
+                + "\n       IPA 不进 Git，clone 出来必然没有。请用 --ipa 指到本地交付目录："
+                "\n         python3 scripts/publish-release.py --ipa <本地>/XiaoteBox-2.0-unsigned.ipa"
+            )
+        raise PublishError(hint)
     size = os.path.getsize(path)
     digest = sha256_of(path)
     if not skip:
