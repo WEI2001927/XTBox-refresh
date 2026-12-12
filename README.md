@@ -89,10 +89,10 @@ CI 在构建 App 之前会编译并运行 `tools/switch_sync_regression.swift`�
 
 ## 验收状态
 
-已交付 **2.0 (26)**：完整 UI 验收一次通过（[run 48927022082](https://github.com/WEI2001927/XTBox-refresh/actions/runs/48927022082)，云端 34 分 39 秒）。
+已交付 **2.0 (26)**。`main` 本身已跑通完整 UI 验收：[run 48939045097](https://github.com/WEI2001927/XTBox-refresh/actions/runs/48939045097)，提交 `a5e3d324`，云端 **29 分 01 秒**（2026-12-12）；上一轮交付验收为 [run 48927022082](https://github.com/WEI2001927/XTBox-refresh/actions/runs/48927022082)，34 分 39 秒。
 
 - 8 组核心回归通过；iPhone 13 Pro Max / iOS 18.5 模拟器四项 UI 用例通过（默认字号、XXXL、AX3、本机文件删除）。
-- 产物 `XiaoteBox-2.0-unsigned.ipa`，arm64 未签名，12 个内置固件共 653,224 字节与源码逐字节一致。
+- 产物 `XiaoteBox-2.0-unsigned.ipa` 1,160,007 B，arm64 未签名，12 个内置固件共 653,224 字节与源码逐字节一致；主二进制与上一交付包相同，仅资产目录因编译时间戳不同。
 - **尚未覆盖：** 实机签名安装、真机蓝牙连接与刷写效果、iOS 27 及更高版本。
 
 ## 边界
