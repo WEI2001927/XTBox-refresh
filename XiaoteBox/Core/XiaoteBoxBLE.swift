@@ -201,7 +201,11 @@ final class XiaoteBoxBLE: NSObject, ObservableObject {
     // MARK: 日志
 
     func log(_ s: String) {
+        // 全 App 唯一汇流点：先按原样进 XTLogStore（行为零改动），再旁路一份进 Apple 统一日志。
+        // 旁路只加 sink，不做过滤、折叠或格式化，两条通道互不影响；
+        // 隐私判定与理由见 Core/XTDeviceLog.swift 的 privacy 注释。
         logStore.append(s)
+        XTDeviceLog.emit(s)
     }
 
     /// 引擎读到版本号后回填，供界面与简洁日志展示。

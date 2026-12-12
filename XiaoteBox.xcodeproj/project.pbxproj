@@ -17,6 +17,7 @@
 		CC00000000000000000000B8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000F8 /* Assets.xcassets */; };
 		CC00000000000000000000B9 /* XTFirmwareCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FA /* XTFirmwareCatalog.swift */; };
 		CC00000000000000000000BA /* Firmware in Resources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FB /* Firmware */; };
+		CC00000000000000000000BB /* XTDeviceLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000FC /* XTDeviceLog.swift */; };
 		D10000000000000000000004 /* firmware_popup_ui_tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000002 /* firmware_popup_ui_tests.swift */; };
 /* End PBXBuildFile section */
 
@@ -43,6 +44,7 @@
 		BB00000000000000000000F9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB00000000000000000000FA /* XTFirmwareCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTFirmwareCatalog.swift; sourceTree = "<group>"; };
 		BB00000000000000000000FB /* Firmware */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Firmware; sourceTree = "<group>"; };
+		BB00000000000000000000FC /* XTDeviceLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XTDeviceLog.swift; sourceTree = "<group>"; };
 		D10000000000000000000002 /* firmware_popup_ui_tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = firmware_popup_ui_tests.swift; sourceTree = "<group>"; };
 		D10000000000000000000003 /* XiaoteBoxUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = XiaoteBoxUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -108,6 +110,7 @@
 				BB00000000000000000000F4 /* XiaoteBoxBLE.swift */,
 				BB00000000000000000000F5 /* XiaoteBoxEngine.swift */,
 				BB00000000000000000000FA /* XTFirmwareCatalog.swift */,
+				BB00000000000000000000FC /* XTDeviceLog.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -241,6 +244,7 @@
 				CC00000000000000000000B4 /* XiaoteBoxBLE.swift in Sources */,
 				CC00000000000000000000B5 /* XiaoteBoxEngine.swift in Sources */,
 				CC00000000000000000000B9 /* XTFirmwareCatalog.swift in Sources */,
+				CC00000000000000000000BB /* XTDeviceLog.swift in Sources */,
 				CC00000000000000000000B6 /* DocumentPicker.swift in Sources */,
 				CC00000000000000000000B7 /* ShareSheet.swift in Sources */,
 			);

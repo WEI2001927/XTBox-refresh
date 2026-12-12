@@ -107,6 +107,7 @@ jobs:
           check/regressions/switch-sync | tee check/regressions/switch-sync.log
           xcrun swiftc -swift-version 5 -parse-as-library \
             XiaoteBox/Core/XiaoteBoxCore.swift \
+            XiaoteBox/Core/XTDeviceLog.swift \
             XiaoteBox/Core/XiaoteBoxBLE.swift \
             tools/ble_reply_regression.swift \
             -o check/regressions/ble-reply
