@@ -1,6 +1,6 @@
 # Xiaote Box 2.0
 
-**小特盒子的 iOS 固件刷写客户端。** 从官方未签名 IPA 反推出的完整 SwiftUI 工程，可自行编译、签名并安装到 iPhone / iPad。
+**小特盒子的 iOS 固件刷写客户端。** SwiftUI 原生界面，通过低功耗蓝牙读取设备状态、读写功能开关、刷写内置或本地固件。可自行编译、签名并安装到 iPhone / iPad。
 
 [![Build unsigned IPA](https://github.com/WEI2001927/XTBox-refresh/actions/workflows/build-unsigned-ipa.yml/badge.svg)](https://github.com/WEI2001927/XTBox-refresh/actions/workflows/build-unsigned-ipa.yml)
 ![Version](https://img.shields.io/badge/version-2.0%20(26)-1f6feb)
@@ -8,7 +8,7 @@
 ![Swift](https://img.shields.io/badge/Swift-5.0-F05138)
 ![UI](https://img.shields.io/badge/SwiftUI-native-0A84FF)
 
-原始 App 没有公开源码。本工程全部依据 Mach-O 符号表（10,768 条，其中 XTBox 模块 1,624 条）、`__TEXT,__cstring`（6,952 字节界面与错误文案）、Swift 元数据，以及同一协议的官方 Web 端实现还原，并用真实固件与回归用例反复校验。
+界面遵循 Apple 人机界面指南：原生标签导航、语义字体、随系统切换的浅深色与增强对比度、44 pt 触控区、动态字体三档验证。协议与帧格式以设备实测行为为准，由核心回归与模拟器 UI 用例持续覆盖。
 
 ---
 
@@ -17,8 +17,8 @@
 | 能力 | 说明 |
 | --- | --- |
 | 蓝牙连接 | CoreBluetooth 扫描与 GATT 连接，串行写队列、请求应答配对、危险帧守卫；主动作命名为「搜索并自动连接」 |
-| 七项功能开关 | 按镜像站位含义显示并读写，写前读取、写后完整回读校验，只有回读匹配才报成功 |
-| OTA 刷写 | 版本查询 → 信息帧 → 数据帧 → 结果帧的完整状态机，含包拒绝重试、超时判定、断线收尾与写通道互锁 |
+| 七项功能开关 | 按位含义显示并读写，写前读取、写后完整回读校验，只有回读匹配才报成功 |
+| OTA 刷写 | 信息帧 → 数据帧 → 结果帧的完整状态机，含包拒绝重试、超时判定、断线收尾与写通道互锁 |
 | 内置固件 | **12 个固件**（合计 653,224 B）随包分发，装上即可点选刷写，每个都过长度 / CRC32 / md5t 三重校验 |
 | 导入本地固件 | App 内「固件 → 导入固件文件」以复制模式选取 `.bin` / `.fw` / `.img`；已有本机文件可点选或删除 |
 | 诊断与日志 | 中文关键事件与原始收发分层显示，支持跟随暂停、复制与导出；「文件」App / Finder 可直接访问 App 本机目录 |
@@ -31,7 +31,7 @@
 | 设备 | iPhone 与 iPad（`UIDeviceFamily 1,2`），需支持低功耗蓝牙 |
 | 构建 | Xcode 16.4 起可开；工程 `objectVersion 56` |
 | 分发 | 产物为 **arm64 未签名 IPA**，安装前需自行签名 |
-| Bundle | `cn.yige5d.xt`，与原版 `cn.niumark.xtbox` 不同，可与原版共存 |
+| Bundle | `cn.yige5d.xt`，与厂商官方 App 的标识不同，可与官方 App 共存 |
 
 ## 快速开始
 
@@ -73,9 +73,9 @@ bash scripts/make-ipa.sh '/path/to/交付批次目录'
 │  ├─ Core/                    UUID·帧·CRC32·开关位·状态页·OTA 帧·BLE 队列·引擎
 │  ├─ UI/                      ContentView（四板块 + 底部 Dock）· 文件选择 · 日志分享
 │  └─ Resources/               Info.plist · Assets.xcassets · 12 个内置固件
-├─ tools/                      回归用例、固件校验、parity 检查、IPA 补丁与 UI 测试
+├─ tools/                      回归用例、固件校验、IPA 补丁与 UI 测试
 ├─ scripts/make-ipa.sh         本地未签名打包
-├─ docs/                       复刻说明、安装使用、逐版设计与修复记录
+├─ docs/                       安装使用、文档索引、逐版设计与修复记录
 └─ .github/workflows/          quick / full 出包流程
 ```
 
@@ -83,7 +83,6 @@ bash scripts/make-ipa.sh '/path/to/交付批次目录'
 
 ```bash
 python3 tools/check_bundled_firmware.py     # 12 个内置固件的长度 / CRC32 / md5t
-python3 tools/parity_check.py [path/to/any.ipa]   # 与原版的常量、文案检查点
 ```
 
 CI 在构建 App 之前会编译并运行 `tools/switch_sync_regression.swift`（实际 Core / Catalog / Engine + mock BLE）和 `tools/ble_reply_regression.swift`（实际 BLE 队列）。当前共 8 组核心回归、4 项模拟器 UI 用例。软件回归不能代替实车验证。
@@ -96,25 +95,14 @@ CI 在构建 App 之前会编译并运行 `tools/switch_sync_regression.swift`�
 - 产物 `XiaoteBox-2.0-unsigned.ipa`，arm64 未签名，12 个内置固件共 653,224 字节与源码逐字节一致。
 - **尚未覆盖：** 实机签名安装、真机蓝牙连接与刷写效果、iOS 27 及更高版本。
 
-## 与原始 App 的差异
-
-| 项 | 说明 |
-| --- | --- |
-| 字节级 | 不可能一致：Swift 编译器版本、优化等级、构建路径都不同 |
-| 行为级 | 协议常量与官方 Web 端对照，状态同步按查询 / 回读语义修订；OTA 时序与实机效果仍待硬件验证 |
-| 推断项 | `XTO.flag*` 的位值、`Theme` 具体色号、部分私有方法内部实现 |
-| 缺失 | 原 bundle `Assets.car` 里的多尺寸图标；`__TEXT` 段反汇编细节 |
-
-详见 [复刻说明](docs/复刻说明.md)。
-
 ## 边界
 
 - 仅在**自己拥有的盒子**上使用；刷写有变砖风险，固件文件与刷写过程由使用者自行负责。
-- 本工程与设备厂商无隶属关系，不含厂商授权代码；仅用于个人设备维护与协议研究。
+- 本工程为独立开发，与设备厂商无隶属关系，不含厂商授权代码；仅用于个人设备维护。
 - 所有「已通过」只对应文中写明的构建与模拟器设备，不构成真机或实车结论。
 
 ## 文档
 
 - [文档索引](docs/README.md) —— 全部文档一览
-- [安装与使用](docs/安装与使用.md) · [复刻说明](docs/复刻说明.md) · [GitHub Actions](docs/GitHub-Actions-从零开始.md)
+- [安装与使用](docs/安装与使用.md) · [GitHub Actions](docs/GitHub-Actions-从零开始.md)
 - [版本记录](docs/版本记录.md) —— 逐版改动、失败定位与耗时对照

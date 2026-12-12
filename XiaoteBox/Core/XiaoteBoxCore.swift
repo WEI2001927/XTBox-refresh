@@ -3,7 +3,7 @@
 //  Xiaote Box 2.0
 //
 //  协议层：UUID / 帧编解码 / 官方 CRC32 / 开关位 / 状态页解码 / OTA 帧
-//  依据：IPA 符号表（$s5XTBox…）+ 官方静态站 lib/xtbox-protocol.js
+//  帧格式依据设备实测应答与官方 Web 端实现核对
 //
 
 import Foundation

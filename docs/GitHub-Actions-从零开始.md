@@ -4,7 +4,7 @@ GitHub 仓库：[XTBox-refresh](https://github.com/WEI2001927/XTBox-refresh)。�
 
 ## 选择构建模式
 
-在 **Actions → Build unsigned IPA → Run workflow** 选择待构建的分支和 `build_mode`，再手动启动。两种模式都使用同一个正常应用工程；只读版和离线预览版不是本流程的交付品。
+在 **Actions → Build unsigned IPA → Run workflow** 选择待构建的分支和 `build_mode`，再手动启动。两种模式使用同一个正常应用工程，功能相同，区别在于是否执行完整模拟器 UI 验收。
 
 | 模式 | 运行内容 |
 | --- | --- |

@@ -25,7 +25,7 @@
 在 TrollStore 支持范围内就优先 TrollStore（最干净，不掉签）；否则 Sideloadly。
 
 > 注意：免费 Apple ID 签出来的 App，**Bundle ID 会被 Sideloadly 自动改成唯一值**，
-> 这没关系。工程默认 Bundle ID 已是 `cn.yige5d.xt`，和原版 `cn.niumark.xtbox` 不同，
+> 这没关系。工程默认 Bundle ID 是 `cn.yige5d.xt`，与厂商官方 App 的标识不同，
 > 本来就装得到一起；Sideloadly 再改成别的唯一值也不会影响使用。
 
 ---
@@ -66,18 +66,6 @@
 实际耗时远大于路线 1，**只在你有特殊理由时才考虑**。本机（这台 Linux NAS）也没有
 Swift 工具链和 SDK，所以我没法在这里替你编译验证。
 
----
-
-## 附：只想用现成的，不想编译
-
-你手上那个 `XTBox-1.0-unsigned.ipa` 本来就是可用的二进制。**不需要编译**，直接：
-
-1. iOS 在 TrollStore 支持范围 → 装 TrollStore，把这个 ipa 传进手机，用它打开安装。
-2. 否则 → Windows 装 Sideloadly，拖入这个 ipa，用你的 Apple ID 签，装。
-
-也就是说：**编译是"自己造一份"，安装是"用现成那份"，两件事可以分开。**
-
----
 
 ## 第一次构建失败怎么办
 
